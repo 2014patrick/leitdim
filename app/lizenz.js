@@ -14,11 +14,24 @@ const SPERRLISTE_URL = `https://raw.githubusercontent.com/${REPO}/main/lizenzen/
 const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64u = (s) => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 
+// Schlüssel aus beliebigem Text herauslösen (z. B. E-Mail mit Zeilenumbrüchen mitten im Schlüssel).
+// Die Ed25519-Signatur ist immer 64 Byte = 86 Zeichen base64url – danach wird abgeschnitten,
+// damit nachfolgender Text («Gruss …») nicht an den Schlüssel angehängt wird.
+const SIG_LEN = 86;
 function normalise(key) {
   const txt = String(key || '');
-  const re = /LD1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/;
-  const m = txt.match(re) || txt.replace(/\s+/g, '').match(re);
-  return m ? m[0] : txt.replace(/\s+/g, '').trim();
+  const start = txt.indexOf(`${PREFIX}.`);
+  if (start < 0) return txt.replace(/\s+/g, '').trim();
+  let out = '', dots = 0, sig = 0;
+  for (let i = start; i < txt.length; i++) {
+    const ch = txt[i];
+    if (/\s/.test(ch)) continue;
+    if (ch === '.') { if (++dots > 2) break; out += ch; continue; }
+    if (!/[A-Za-z0-9_-]/.test(ch)) break;
+    if (dots === 2 && ++sig > SIG_LEN) break;
+    out += ch;
+  }
+  return out;
 }
 
 function licenseFileText(key, p) {
