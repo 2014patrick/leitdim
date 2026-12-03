@@ -195,8 +195,15 @@ async function runSmoke() {
       await new Promise((r) => setTimeout(r, 500));
       fs.writeFileSync(path.join(out, `${i}-${tab}.png`), (await win.webContents.capturePage()).toPNG());
     }
+    // Info-Fenster mit Haftungshinweis
+    await win.webContents.executeJavaScript(`document.querySelector('[data-cmd="about"]').click(); true`);
+    await new Promise((r) => setTimeout(r, 1100));
+    fs.writeFileSync(path.join(out, '6-info.png'), (await win.webContents.capturePage()).toPNG());
+    if (!(await win.webContents.executeJavaScript(`(document.querySelector('.about') || {}).innerText || ''`)).includes('Ohne Gewähr')) smoke.errors.push('Haftungshinweis fehlt im Info-Fenster');
+    await win.webContents.executeJavaScript(`(document.querySelector('[data-close]') || document.body).click(); true`);
     await win.webContents.executeJavaScript(`window.__ldBuildReport && window.__ldBuildReport(); true`);
     await new Promise((r) => setTimeout(r, 400));
+    if (!(await win.webContents.executeJavaScript(`(document.querySelector('#print-root') || {}).innerText || ''`)).includes('ohne Gewähr')) smoke.errors.push('Haftungshinweis fehlt im Bericht');
     const pdf = await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
     fs.writeFileSync(path.join(out, '5-bericht.pdf'), pdf);
     clearTimeout(guard);
@@ -239,7 +246,7 @@ ipcMain.handle('printPDF', async (e, { defaultName }) => {
   await new Promise((res) => setTimeout(res, 350));
   try {
     const test = licState.state !== 'licensed';
-    const data = await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate: `<div style="font-size:7pt;color:#777;width:100%;display:flex;justify-content:space-between;padding:0 13mm;font-family:Segoe UI,Arial"><span><b style="color:#0B2545">Leit</b><b style="color:#C8743A">Dim</b> · Leitungsdimensionierung NIN 2025${test ? ' · <b style="color:#c42b1c">TESTVERSION – nicht lizenziert</b>' : ''}</span><span>Seite <span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`, margins: { marginType: 'custom', top: 0.55, bottom: 0.6, left: 0.5, right: 0.5 } });
+    const data = await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate: `<div style="font-size:7pt;color:#777;width:100%;display:flex;justify-content:space-between;padding:0 13mm;font-family:Segoe UI,Arial"><span><b style="color:#0B2545">Leit</b><b style="color:#C8743A">Dim</b> · Leitungsdimensionierung NIN 2025 · Ohne Gewähr, durch Fachperson prüfen${test ? ' · <b style="color:#c42b1c">TESTVERSION – nicht lizenziert</b>' : ''}</span><span>Seite <span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`, margins: { marginType: 'custom', top: 0.55, bottom: 0.6, left: 0.5, right: 0.5 } });
     fs.writeFileSync(r.filePath, data);
   } catch (err) {
     win.webContents.send('busy', { on: false });

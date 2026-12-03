@@ -249,6 +249,7 @@ table.calc td.ev { width: 92px; text-align: center; }
 .rp .box { border: 1px solid #bbb; border-radius: 2mm; padding: 2.5mm 3mm; margin: 2mm 0; }
 .rp .box b { font-size: 12pt; }
 .rp .small { font-size: 7.5pt; color: #555; }
+.rp .disclaimer { margin-top: 6mm; padding: 2.5mm 3mm; font-size: 8pt; line-height: 1.45; color: #333; background: #fbf4ee; border-left: 2px solid #c8743a; break-inside: avoid; page-break-inside: avoid; }
 .rp .foot { margin-top: 5mm; font-size: 7.5pt; color: #555; border-top: 0.5px solid #bbb; padding-top: 2mm; }
 
 /* ---------- Querschnitt-Leiste ---------- */
@@ -341,6 +342,7 @@ body.enter .results { animation: fadeUp 0.5s 0.15s both; }
 .about .hero { margin: 0 -20px; padding: 26px 20px 22px; background: radial-gradient(130% 150% at 0% 0%, #1d4f86 0%, #0f3158 50%, #0a2140 100%); color: #fff; border-radius: 10px; }
 .about .hero svg.m { width: 96px; height: 96px; overflow: visible; }
 .about .hero svg.w { height: 40px; display: block; margin: 10px auto 0; }
+.about .disclaimer { text-align: left; margin: 22px 0 0; font-size: 11.5px; line-height: 1.5; }
 .about .hero small { display: block; margin-top: 6px; color: #9fb7d4; font-family: var(--brand-font); font-weight: 700; letter-spacing: 1.4px; font-size: 11px; text-transform: uppercase; }
 .about .hero .arc { stroke-dashoffset: var(--len); animation: draw 0.9s 0.1s cubic-bezier(0.6, 0, 0.2, 1) forwards; }
 @keyframes draw { to { stroke-dashoffset: 0; } }

@@ -21,6 +21,8 @@
   let upd = { state: 'idle' };
   const MAX_TEST = 3;
   const isTest = () => lic.state !== 'licensed';
+  // Haftungshinweis (PDF-Bericht und Info-Fenster)
+  const DISCLAIMER = 'LeitDim ist ein Hilfsmittel zur Leitungsdimensionierung nach NIN 2025. Die Ergebnisse ersetzen nicht die Beurteilung durch eine Fachperson und müssen vor der Ausführung von einer Fachperson geprüft werden. Massgebend sind die NIN, die Werkvorschriften des Netzbetreibers und die Herstellerangaben (Kennlinien, Durchlass-I²t). Jede Haftung für Schäden aus der Verwendung von LeitDim ist ausgeschlossen, soweit gesetzlich zulässig.';
   const lockedIdx = (c) => isTest() && project.circuits.indexOf(c) >= MAX_TEST;
   const isLocked = (c) => lockedIdx(c);
   const newIds = new Set();
@@ -713,7 +715,8 @@
       h += `</div>`;
     });
     if (isTest() && project.circuits.length > MAX_TEST) h += `<p class="small"><b>Testversion:</b> Nur die ersten ${MAX_TEST} von ${project.circuits.length} Stromkreisen sind im Bericht enthalten.</p>`;
-    h += `<div class="foot">${isTest() ? '<b>TESTVERSION – nicht lizenziert.</b> ' : `Lizenziert für ${esc(lic.payload.n)}${lic.payload.f ? ', ' + esc(lic.payload.f) : ''}. `}Erstellt mit LeitDim ${esc(VERSION)} am ${today()}. Hilfsmittel zur Leitungsdimensionierung nach NIN 2025; massgebend sind die NIN, die Werkvorschriften und die Herstellerangaben (Kennlinien, Durchlass-I²t). Ergebnisse vor der Ausführung fachlich prüfen.</div></div>`;
+    h += `<div class="disclaimer"><b>Haftungshinweis – ohne Gewähr.</b> ${esc(DISCLAIMER)}</div>`;
+    h += `<div class="foot">${isTest() ? '<b>TESTVERSION – nicht lizenziert.</b> ' : `Lizenziert für ${esc(lic.payload.n)}${lic.payload.f ? ', ' + esc(lic.payload.f) : ''}. `}Erstellt mit LeitDim ${esc(VERSION)} am ${today()}.</div></div>`;
     return h;
   }
   async function cmdReport() {
@@ -839,7 +842,7 @@
       <dl><dt>Version</dt><dd>${esc(VERSION)}</dd><dt>Grundlage</dt><dd>NIN 2025 (SN 411000:2025), Kap. 4.1, 4.3, 5.2</dd>
       <dt>Nachweise</dt><dd>Strombelastbarkeit · Spannungsfall · Überlast-, Kurzschluss- und Fehlerschutz</dd><dt>Lizenz</dt><dd>${lic.state === 'licensed' ? 'Lizenziert für ' + esc(lic.payload.n) + (lic.payload.ex ? ' (bis ' + esc(lic.payload.ex) + ')' : '') : esc(licTxt())}</dd><dt>Updates</dt><dd>${upd.state === 'ready' ? 'Version ' + esc(upd.latest) + ' wird beim Schliessen installiert' : upd.state === 'current' ? 'aktuell' : 'automatisch über GitHub'}</dd><dt>Entwickelt von</dt><dd>Patrick Thommen</dd></dl>
       <div class="swatches"><span style="background:#0B2545" data-n="Navy"></span><span style="background:#1A6FE0" data-n="Elektroblau"></span><span style="background:#3DA5FF" data-n="Messbogen"></span><span style="background:#C8743A" data-n="Kupfer"></span><span style="background:#F3F5F8" data-n="Hell"></span></div>
-      <p style="color:var(--muted);font-size:11.5px;margin:30px 0 0">Hilfsmittel – massgebend sind NIN, Werkvorschriften und Herstellerangaben.</p></div>`);
+      <div class="note warn disclaimer">${icon('i-warn')}<div><b>Ohne Gewähr.</b> ${esc(DISCLAIMER)}</div></div></div>`);
   }
 
   /* ---------- Rendering ---------- */
