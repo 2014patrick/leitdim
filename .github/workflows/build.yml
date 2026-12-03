@@ -7,6 +7,7 @@ name: Build & Test
 #     b) von Hand über «Run workflow».
 # - Release-Dateien gehen direkt in einen Entwurf des Releases; veröffentlicht wird erst,
 #   wenn beide Windows-VMs grün sind. Keine grossen EXEs als Artefakte, Testergebnisse nur 3 Tage.
+# - Windows von Hand: gh api -X POST repos/2014patrick/leitdim/actions/workflows/build.yml/dispatches -f ref=main
 
 on:
   push:
@@ -18,15 +19,16 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
-
+# Linux-Tests eines älteren Pushs werden abgebrochen; Windows-Build und Veröffentlichen nie
+# (eigene Gruppen ohne Abbruch, damit kein Release halb hochgeladen stehen bleibt).
 jobs:
   tests:
     name: Tests (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: tests-${{ github.ref }}
+      cancel-in-progress: true
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
@@ -106,6 +108,9 @@ jobs:
             unpacked: win-arm64-unpacked
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    concurrency:
+      group: windows-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
 
@@ -225,6 +230,9 @@ jobs:
     if: needs.tests.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - name: Vollständigkeit prüfen und veröffentlichen
         env:
