@@ -1,7 +1,7 @@
 {
   "name": "leitdim-lizenzen",
   "productName": "LeitDim Lizenzen",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "LeitDim Lizenzverwaltung – Lizenzen erstellen, sperren, Versionen veröffentlichen",
   "main": "main.js",
   "author": "Patrick Thommen",
