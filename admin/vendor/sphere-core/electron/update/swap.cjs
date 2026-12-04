@@ -5,8 +5,8 @@
 // Grundsatz: Nichts wird verändert, bevor die neue Version am Zielort nochmals geprüft ist. Klappt ein Schritt
 // nicht, kommt der alte Zustand zurück. Jeder Fehler wird als { ok: false, error } gemeldet, nie geworfen.
 
-const fs = require('node:fs');
-const fsp = require('node:fs/promises');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
+const fsp = fs.promises;
 const path = require('node:path');
 const { validateJob } = require('./job.cjs');
 const { hashTree: defaultHashTree, copyTree: defaultCopyTree } = require('./tree.cjs');

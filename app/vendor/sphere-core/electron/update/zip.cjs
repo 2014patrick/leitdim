@@ -5,8 +5,8 @@
 // Abgelehnt: Pfade ausserhalb des Ziels, Laufwerksangaben, Datenströme («:»), verschlüsselte Einträge,
 // Verknüpfungen und Sonderdateien, doppelte Namen, falsche CRC-32, zu grosse oder zu viele Einträge.
 
-const fs = require('node:fs');
-const fsp = require('node:fs/promises');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
+const fsp = fs.promises;
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { Transform } = require('node:stream');

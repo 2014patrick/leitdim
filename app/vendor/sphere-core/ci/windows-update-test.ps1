@@ -113,10 +113,18 @@ function Test-Hidden([string]$Path) {
   return [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::Hidden)
 }
 
+# Versionen so vergleichen, wie Windows sie anzeigt: electron-builder schreibt «1.2.3.0» in ProductVersion, Apps mit
+# eigenem afterPack (z. B. Zenit) «1.2.3» – beides ist 1.2.3. Fehlende Teile zählen als 0.
+function ConvertTo-Version4([string]$Text) {
+  $parts = @(([string]$Text) -split '[^0-9]+' | Where-Object { $_ -ne '' } | Select-Object -First 4 | ForEach-Object { [int]$_ })
+  while ($parts.Count -lt 4) { $parts += 0 }
+  return ($parts -join '.')
+}
+
 function Test-Version([string]$Exe) {
-  if ($Version -and (Get-Item -LiteralPath $Exe).VersionInfo.ProductVersion -ne $Version) {
-    Fail "Version $((Get-Item -LiteralPath $Exe).VersionInfo.ProductVersion) statt $Version"
-  }
+  if (-not $Version) { return }
+  $actual = (Get-Item -LiteralPath $Exe).VersionInfo.ProductVersion
+  if ((ConvertTo-Version4 $actual) -ne (ConvertTo-Version4 $Version)) { Fail "Version $actual statt $Version" }
 }
 
 $stopPath = $null

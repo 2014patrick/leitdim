@@ -4,7 +4,7 @@
 // Format (v1, auch von Zenit 1.4 so geschrieben – nur erweitern, nie ändern):
 //   { v: 1, from, to, mode, at, state: 'started'|'done'|'failed', error?, cleanupDir?, stagingDir?, relaunchArgs? }
 
-const fs = require('node:fs');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
 const path = require('node:path');
 const { compareVersions } = require('./util.cjs');
 

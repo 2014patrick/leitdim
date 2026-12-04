@@ -6,7 +6,7 @@
 // Der Helfer schreibt sofort eine Quittung, wartet, bis die alte App beendet ist, prüft und tauscht, notiert das
 // Ergebnis in der Status-Datei und startet die App mit «--updated» neu.
 
-const fs = require('node:fs');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
 const os = require('node:os');
 const path = require('node:path');
 const { helperJobFromArgv, defaultHelperFlag, validateRelaunchArgs } = require('./job.cjs');

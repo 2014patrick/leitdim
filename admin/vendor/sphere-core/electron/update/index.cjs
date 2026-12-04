@@ -5,7 +5,7 @@
 //   TypeScript: import { createUpdateCore } from '<…>/vendor/sphere-core/electron/update'  (Typen: index.d.ts)
 // Kopie in einer App nie von Hand ändern.
 
-const CORE_VERSION = '1.0.0';
+const CORE_VERSION = '1.0.1';
 
 const {
   compareVersions,

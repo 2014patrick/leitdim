@@ -3,8 +3,8 @@
 // Verknüpfungen. Reihenfolge und Format der Prüfsumme sind fest (Auftragsformat v1).
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const fsp = require('node:fs/promises');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
+const fsp = fs.promises;
 const path = require('node:path');
 const { sha256File } = require('./util.cjs');
 

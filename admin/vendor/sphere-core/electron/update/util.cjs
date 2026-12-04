@@ -2,8 +2,8 @@
 // Kleine Hilfen für den Update-Kern – ohne Electron, unter Linux testbar.
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const fsp = require('node:fs/promises');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
+const fsp = fs.promises;
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 

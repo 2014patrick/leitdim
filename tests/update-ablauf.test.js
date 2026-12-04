@@ -5,7 +5,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const fs = require('fs');
+// In Electron (ELECTRON_RUN_AS_NODE=1 electron tests/update-ablauf.test.js) hält das normale fs *.asar für Archive –
+// die Tests legen resources/app.asar an und brauchen darum dort original-fs (wie der Kern).
+const fs = process.versions.electron ? require('original-fs') : require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');

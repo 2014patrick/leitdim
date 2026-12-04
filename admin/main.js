@@ -285,6 +285,9 @@ async function doQuit() {
       log(r.started ? `Update: Einspielen gestartet (${r.mode})` : `Update nicht eingespielt: ${r.error}`);
     } catch (e) { log('Update nicht eingespielt: ' + e.message); }
   }
+  // Nie im selben Durchlauf wie before-quit: ein app.quit() dort (auch nach await auf ein schon erledigtes Promise)
+  // würde verworfen – LeitDim liefe ohne Fenster weiter. Darum erst im nächsten Durchlauf der Ereignisschleife.
+  await new Promise((r) => setImmediate(r));
   log('beendet');
   app.quit();
 }

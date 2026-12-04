@@ -17,8 +17,8 @@
 // Herunterladen, Manifest, Signatur und Texte bleiben Sache der App.
 
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const fsp = require('node:fs/promises');
+const fs = require('./fs.cjs'); // in Electron: original-fs (ohne ASAR-Sonderbehandlung)
+const fsp = fs.promises;
 const os = require('node:os');
 const path = require('node:path');
 const {

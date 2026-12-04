@@ -54,6 +54,9 @@ test('Helfer-Modus ganz am Anfang von main.js, mit festem Schalter je App', () =
     assert.match(src, /updater\.hasPending\(\) && !sessionEnding/);
     assert.match(src, /win\.on\('query-session-end'/);
     assert.doesNotMatch(src, /will-quit|installOnQuit/);
+    // app.quit() nie im selben Durchlauf wie before-quit (sonst läuft die App ohne Fenster weiter)
+    const dq = src.slice(src.indexOf('async function doQuit()'), src.indexOf('/* ---------- Update-Test'));
+    assert.ok(/await new Promise\(\(r\) => setImmediate\(r\)\);[\s\S]*app\.quit\(\);\s*\}\s*$/.test(dq), `${a.dir}: setImmediate vor app.quit() in doQuit fehlt`);
     // Ergebnis des letzten Updates vor dem ersten Fenster
     assert.ok(src.indexOf('updater.startup()') > 0 && src.indexOf('updater.startup()') < src.indexOf('createWindow();', start), `${a.dir}: startup() nach createWindow()`);
     // Update-Test der Build-Server mit Temp-Datenordner
