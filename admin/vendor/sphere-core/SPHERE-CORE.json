@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "hinweis": "Kopie des gemeinsamen Update-Kerns von Sphere Interactive. Nicht von Hand ändern: im Kern ändern, testen und neu kopieren. Prüfen: node admin/vendor/sphere-core/scripts/sync.mjs --check <app-repo>",
+  "version": "1.0.0",
+  "commit": "bf18de7c8d04c6176ab419e894db634a44f35dc5",
+  "files": {
+    "electron/update/core.cjs": "20278070815294d31307f3d826607392f1c0b01297596b0ab3f9f1ea7a56b0f7",
+    "electron/update/helper.cjs": "8e12843d8bf577fee1dcc579d6126a74eaf697343ee2f3142cef65f8720c7723",
+    "electron/update/index.cjs": "aa3d99e3992deda1137f8f83789055b10214d3fb6d705d97ff8d019ca3d703fd",
+    "electron/update/index.d.cts": "01dc668a4ae46688848c853b708a83edda90097c6b9751c95d0f1943635681ed",
+    "electron/update/index.d.ts": "003ebaf7804cba5979849a288988abca39aa8fb8e86128a08f5b4383bb1e91c5",
+    "electron/update/job.cjs": "6e7ba546d3ba4fa12258f8c40cf8b2808de87d36858160da09a25b32a8cc93b0",
+    "electron/update/package.json": "933b6c4e86992ae719ae8d1d017a849ad04ea3adcdb7792e436197b72e6ea45d",
+    "electron/update/status.cjs": "897917174e2bdfb8f43cdbf995ac2a04aedd8dccb51a30e68c910162e0dfd8f4",
+    "electron/update/swap.cjs": "afc1e0306666a823a93c974c34504ff3c66cb7b4432e46cf683e7adcd83bfc97",
+    "electron/update/tree.cjs": "1aa97d6087a82fcc85cc30f0bfa618b7bdebcc0ebea73ff5b8188f807ffc44d4",
+    "electron/update/util.cjs": "42750c6ac1cbb99d76f30a4e28d36fb28e51cc54ef64d9bb63d7c2f84b7f25f6",
+    "electron/update/zip.cjs": "052f8793397d1c6b3612d0466f2b68894406a2fc440d513472f0a61a0b55ee07",
+    "ci/windows-update-test.ps1": "f859612fa7e9b22358edae58497bf54d324b5408a7c7f86f22629daddb89e8fa",
+    "scripts/sync.mjs": "7038e6c474716eeb6732274f257d9d894944edc7b13c4bbf7617dc9e4feed164"
+  }
+}

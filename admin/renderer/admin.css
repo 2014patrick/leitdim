@@ -1,5 +1,20 @@
 /* LeitDim Lizenzen – Ergänzungen zu base.css */
-#app.adm { grid-template-rows: auto 1fr auto; }
+#app.adm { grid-template-rows: auto auto 1fr auto; }
+#app.adm > .toolbar { grid-row: 1; }
+#app.adm > .updbar { grid-row: 2; }
+#app.adm > main { grid-row: 3; }
+#app.adm > .statusbar { grid-row: 4; }
+/* Meldung nach einem Update */
+.updbar { display: flex; align-items: center; gap: 10px; padding: 7px 14px; font-size: 12.5px; line-height: 1.4; border-bottom: 1px solid var(--line); }
+.updbar[hidden] { display: none; }
+.updbar > svg { width: 16px; height: 16px; flex: none; stroke-width: 2.2; }
+.updbar .grow { flex: 1; min-width: 0; }
+.updbar .btn.sm { flex: none; }
+.updbar.ok { background: var(--ok-bg); color: #0b4f0a; border-bottom-color: #cfe8cf; }
+.updbar.ok > svg { stroke: var(--ok); }
+.updbar.warn { background: var(--warn-bg); color: #5c3a00; border-bottom-color: #f0dcc0; }
+.updbar.warn > svg { stroke: var(--warn); }
+.statusbar #sbUpd.manual { color: var(--warn); font-weight: 600; cursor: pointer; text-decoration: underline dotted; }
 .views { display: flex; gap: 2px; align-items: stretch; padding: 0 6px; }
 .vbtn { display: flex; align-items: center; gap: 8px; padding: 0 16px; border: 0; background: none; cursor: pointer; color: var(--muted); font-weight: 600; border-bottom: 2px solid transparent; margin-bottom: -4px; }
 .vbtn svg { width: 18px; height: 18px; stroke: currentColor; }

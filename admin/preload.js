@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('adm', {
   open: call('open'),
   confirm: call('confirm'),
   updateGet: call('update:get'),
+  updateDismiss: call('update:dismissResult'),
   onMenu: (cb) => ipcRenderer.on('menu', (e, c) => cb(c)),
   onUpdate: (cb) => ipcRenderer.on('update', (e, s) => cb(s)),
 });

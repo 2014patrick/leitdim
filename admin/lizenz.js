@@ -8,8 +8,10 @@ MCowBQYDK2VwAyEAghHamD9MF9v6zqOSCYnhpgZj2dJyOGhKpa4d1icMz4M=
 -----END PUBLIC KEY-----`;
 
 const PREFIX = 'LD1';
-const REPO = '2014patrick/leitdim';
-const SPERRLISTE_URL = `https://raw.githubusercontent.com/${REPO}/main/lizenzen/gesperrt.json`;
+// Öffentliches Repo mit Downloads, Updates und Sperrliste (bis 1.2.1 lag alles im Code-Repo «leitdim»).
+const REPO = '2014patrick/leitdim-releases';
+const SPERRLISTE_PATH = 'lizenzen/gesperrt.json';
+const SPERRLISTE_URL = `https://raw.githubusercontent.com/${REPO}/main/${SPERRLISTE_PATH}`;
 
 const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const fromB64u = (s) => Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
@@ -65,6 +67,18 @@ function verify(key, publicPem) {
   return { ok: true, payload, key: k };
 }
 
+// Sperrliste lesen ({ format: 1, gesperrt: ['ID' | { id, datum, grund }] }). Wirft bei unbekanntem Inhalt –
+// dann arbeitet LeitDim mit der zuletzt bekannten Liste weiter (nie «alle entsperrt» wegen einer kaputten Datei).
+function parseBanList(j) {
+  if (!j || typeof j !== 'object' || j.format !== 1 || !Array.isArray(j.gesperrt)) throw new Error('Sperrliste hat ein unbekanntes Format');
+  const ids = [];
+  for (const x of j.gesperrt) {
+    const id = typeof x === 'string' ? x : x && typeof x === 'object' ? x.id : null;
+    if (typeof id === 'string' && id.trim() && id.length <= 40) ids.push(id.trim()); // Unlesbares überspringen
+  }
+  return ids;
+}
+
 function isExpired(payload, now) {
   if (!payload || !payload.ex) return false;
   const end = new Date(payload.ex + 'T23:59:59');
@@ -79,4 +93,4 @@ function fingerprint(publicPem) {
   return crypto.createHash('sha256').update(crypto.createPublicKey(publicPem).export({ type: 'spki', format: 'der' })).digest('hex').slice(0, 16).toUpperCase().replace(/(.{4})(?=.)/g, '$1 ');
 }
 
-module.exports = { PUBLIC_KEY, PREFIX, REPO, SPERRLISTE_URL, sign, verify, isExpired, makeId, normalise, publicFromPrivate, fingerprint, licenseFileText };
+module.exports = { PUBLIC_KEY, PREFIX, REPO, SPERRLISTE_PATH, SPERRLISTE_URL, sign, verify, isExpired, parseBanList, makeId, normalise, publicFromPrivate, fingerprint, licenseFileText };

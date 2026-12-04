@@ -2,8 +2,22 @@
 const { app, BrowserWindow, Menu, dialog, ipcMain, shell, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const upd = require('./vendor/sphere-core/electron/update/index.cjs');
+
+// Update-Helfer: Zum Einspielen eines Updates startet LeitDim sich selbst (portabel) bzw. die neue Version (Ordner)
+// ein zweites Mal als unsichtbaren Helfer. Dieser Prozess darf sonst NICHTS tun – kein Fenster, keine Daten, keine
+// Einzelinstanz-Sperre. Darum ganz am Anfang. Schalter «--leitdim-update-helfer=» nie ändern (alte Versionen starten
+// die neue damit).
+const UPDATE_HELPER = upd.runHelperModeIfRequested(app, { appId: 'leitdim' });
+
 const Lizenz = require('./lizenz');
 const { createUpdater } = require('./updater');
+
+// Update-Test aus der echten App (nur Build-Server: --sphere-update-test=<datei> zusammen mit SPHERE_UPDATE_TEST_OUT):
+// mit leerem Temp-Datenordner arbeiten, nie mit echten Daten.
+const UPDATE_TEST = UPDATE_HELPER ? null : upd.updateTestRequest();
+if (UPDATE_TEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'leitdim-update-test-')));
 
 /* ---------- Protokoll ---------- */
 let logFile = null;
@@ -16,7 +30,6 @@ function log(msg) {
     fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`);
   } catch (e) {}
 }
-process.on('uncaughtException', (err) => { log('FEHLER ' + (err && err.stack || err)); try { if (!SMOKE) dialog.showErrorBox('LeitDim – Fehler', String(err && err.stack || err)); } catch (e) {} });
 
 /* ---------- Smoke-Test (CI) ---------- */
 const smokeArg = process.argv.find((a) => a.startsWith('--smoke-test='));
@@ -29,6 +42,10 @@ let splash = null;
 let dirty = false;
 let allowClose = false;
 let updater = null;
+let quitting = false;
+let quitPromise = null;
+let pendingRelaunch = false; // nur Update-Test: nach dem Einspielen neu starten
+let sessionEnding = false; // Windows fährt herunter / meldet ab → kein Update einspielen
 
 function startupFile() {
   const args = process.argv.slice(app.isPackaged ? 1 : 2).filter((a) => !a.startsWith('--'));
@@ -59,14 +76,13 @@ async function refreshBanList() {
   try {
     const r = await net.fetch(Lizenz.SPERRLISTE_URL + '?t=' + Date.now(), { headers: { 'User-Agent': 'LeitDim/' + app.getVersion() }, cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    const j = await r.json();
-    const ids = (j.gesperrt || []).map((x) => (typeof x === 'string' ? x : x.id)).filter(Boolean);
+    const ids = Lizenz.parseBanList(await r.json()); // wirft bei unbekanntem Inhalt → zuletzt bekannte Liste gilt
     fs.writeFileSync(banFile(), JSON.stringify({ ids, checked: new Date().toISOString() }));
     const before = licState.state;
     evalLicense();
     if (before !== licState.state && win) win.webContents.send('license', licState);
     log(`Sperrliste geprüft (${ids.length} gesperrt) – Lizenz: ${licState.state}`);
-  } catch (e) { log('Sperrliste nicht erreichbar: ' + e.message); }
+  } catch (e) { log('Sperrliste nicht erreichbar oder ungültig (bisherige Liste gilt weiter): ' + e.message); }
 }
 
 /* ---------- Menü ---------- */
@@ -92,7 +108,7 @@ function buildMenu() {
     { label: '&Extras', submenu: [
       { label: 'Rechenparameter…', click: () => send('settings') },
       { label: 'Lizenz…', click: () => send('license') },
-      { label: 'Nach Updates suchen', click: () => updater && updater.check() },
+      { label: 'Nach Updates suchen', click: () => updater && updater.check({ manual: true }) },
       { type: 'separator' },
       { label: 'Protokoll öffnen', click: () => logFile && shell.openPath(logFile) },
     ] },
@@ -164,6 +180,8 @@ function createWindow() {
   win.webContents.on('render-process-gone', (e, d) => { log('Oberfläche beendet: ' + d.reason); smoke.errors.push('render-process-gone ' + d.reason); if (!SMOKE) dialog.showErrorBox('LeitDim', `Die Oberfläche wurde beendet (${d.reason}). Bitte LeitDim neu starten.`); });
   win.webContents.on('console-message', (ev) => { const lvl = ev.level; if (lvl === 'error' || lvl === 3) { smoke.errors.push(String(ev.message)); log('Konsole: ' + ev.message); } });
   win.webContents.on('preload-error', (e, p, err) => { log('Preload-Fehler: ' + err.message); smoke.errors.push('preload ' + err.message); });
+  win.on('query-session-end', () => { sessionEnding = true; });
+  win.on('session-end', () => { sessionEnding = true; });
   win.on('close', (e) => {
     if (allowClose || !dirty || SMOKE) return;
     e.preventDefault();
@@ -177,7 +195,8 @@ function createWindow() {
 async function runSmoke() {
   const out = SMOKE;
   const done = (ok) => {
-    const res = { ok, version: app.getVersion(), arch: process.arch, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, license: licState.state, events: smoke.events, errors: smoke.errors };
+    const um = upd.detectMode({ isPackaged: app.isPackaged, ordner: true });
+    const res = { ok, version: app.getVersion(), arch: process.arch, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, updateMode: um.mode, license: licState.state, events: smoke.events, errors: smoke.errors };
     try { fs.writeFileSync(path.join(out, 'smoke.json'), JSON.stringify(res, null, 2)); } catch (e) {}
     log('Smoke-Test ' + (ok ? 'OK' : 'FEHLER'));
     app.exit(ok ? 0 : 1);
@@ -218,93 +237,148 @@ async function runSmoke() {
 
 /* ---------- IPC ---------- */
 const FILTER = [{ name: 'LeitDim-Projekt', extensions: ['leitdim'] }, { name: 'JSON', extensions: ['json'] }];
-ipcMain.handle('saveProject', async (e, { path: p, content, defaultName }) => {
-  let target = p && /\.(leitdim|json)$/i.test(p) && path.isAbsolute(p) ? p : null;
-  if (!target) {
-    const r = await dialog.showSaveDialog(win, { title: 'Projekt speichern', defaultPath: defaultName, filters: FILTER });
+function registerIpc() {
+  ipcMain.handle('saveProject', async (e, { path: p, content, defaultName }) => {
+    let target = p && /\.(leitdim|json)$/i.test(p) && path.isAbsolute(p) ? p : null;
+    if (!target) {
+      const r = await dialog.showSaveDialog(win, { title: 'Projekt speichern', defaultPath: defaultName, filters: FILTER });
+      if (r.canceled || !r.filePath) return null;
+      target = r.filePath;
+    }
+    fs.writeFileSync(target, content, 'utf8');
+    return { path: target };
+  });
+  ipcMain.handle('openProject', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Projekt öffnen', filters: FILTER, properties: ['openFile'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return { path: r.filePaths[0], content: fs.readFileSync(r.filePaths[0], 'utf8') };
+  });
+  ipcMain.handle('saveText', async (e, { content, defaultName, filters }) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: defaultName, filters });
     if (r.canceled || !r.filePath) return null;
-    target = r.filePath;
-  }
-  fs.writeFileSync(target, content, 'utf8');
-  return { path: target };
-});
-ipcMain.handle('openProject', async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Projekt öffnen', filters: FILTER, properties: ['openFile'] });
-  if (r.canceled || !r.filePaths[0]) return null;
-  return { path: r.filePaths[0], content: fs.readFileSync(r.filePaths[0], 'utf8') };
-});
-ipcMain.handle('saveText', async (e, { content, defaultName, filters }) => {
-  const r = await dialog.showSaveDialog(win, { title: 'Exportieren', defaultPath: defaultName, filters });
-  if (r.canceled || !r.filePath) return null;
-  fs.writeFileSync(r.filePath, content, 'utf8');
-  return r.filePath;
-});
-ipcMain.handle('printPDF', async (e, { defaultName }) => {
-  const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: defaultName, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
-  if (r.canceled || !r.filePath) return null;
-  win.webContents.send('busy', { on: true, text: 'Bericht wird erstellt …' });
-  await new Promise((res) => setTimeout(res, 350));
-  try {
-    const test = licState.state !== 'licensed';
-    const data = await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate: `<div style="font-size:7pt;color:#777;width:100%;display:flex;justify-content:space-between;padding:0 13mm;font-family:Segoe UI,Arial"><span><b style="color:#0B2545">Leit</b><b style="color:#C8743A">Dim</b> · Leitungsdimensionierung NIN 2025 · Ohne Gewähr, durch Fachperson prüfen${test ? ' · <b style="color:#c42b1c">TESTVERSION – nicht lizenziert</b>' : ''}</span><span>Seite <span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`, margins: { marginType: 'custom', top: 0.55, bottom: 0.6, left: 0.5, right: 0.5 } });
-    fs.writeFileSync(r.filePath, data);
-  } catch (err) {
+    fs.writeFileSync(r.filePath, content, 'utf8');
+    return r.filePath;
+  });
+  ipcMain.handle('printPDF', async (e, { defaultName }) => {
+    const r = await dialog.showSaveDialog(win, { title: 'Bericht als PDF speichern', defaultPath: defaultName, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (r.canceled || !r.filePath) return null;
+    win.webContents.send('busy', { on: true, text: 'Bericht wird erstellt …' });
+    await new Promise((res) => setTimeout(res, 350));
+    try {
+      const test = licState.state !== 'licensed';
+      const data = await win.webContents.printToPDF({ pageSize: 'A4', printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true, headerTemplate: '<span></span>', footerTemplate: `<div style="font-size:7pt;color:#777;width:100%;display:flex;justify-content:space-between;padding:0 13mm;font-family:Segoe UI,Arial"><span><b style="color:#0B2545">Leit</b><b style="color:#C8743A">Dim</b> · Leitungsdimensionierung NIN 2025 · Ohne Gewähr, durch Fachperson prüfen${test ? ' · <b style="color:#c42b1c">TESTVERSION – nicht lizenziert</b>' : ''}</span><span>Seite <span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`, margins: { marginType: 'custom', top: 0.55, bottom: 0.6, left: 0.5, right: 0.5 } });
+      fs.writeFileSync(r.filePath, data);
+    } catch (err) {
+      win.webContents.send('busy', { on: false });
+      dialog.showErrorBox('LeitDim', 'PDF konnte nicht erstellt werden:\n' + err.message);
+      return null;
+    }
     win.webContents.send('busy', { on: false });
-    dialog.showErrorBox('LeitDim', 'PDF konnte nicht erstellt werden:\n' + err.message);
-    return null;
+    shell.openPath(r.filePath);
+    return r.filePath;
+  });
+  ipcMain.handle('confirm', async (e, msg) => dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Ja', 'Abbrechen'], defaultId: 0, cancelId: 1, title: 'LeitDim', message: msg }) === 0);
+  ipcMain.handle('startupFile', () => startupFile());
+  ipcMain.handle('license:get', () => licState);
+  ipcMain.handle('license:activate', (e, key) => {
+    const v = Lizenz.verify(key);
+    if (!v.ok) return { ok: false, error: v.error };
+    if (Lizenz.isExpired(v.payload)) return { ok: false, error: `Diese Lizenz ist am ${v.payload.ex} abgelaufen.` };
+    const ban = readJson(banFile(), { ids: [] });
+    if ((ban.ids || []).includes(v.payload.id)) return { ok: false, error: 'Diese Lizenz wurde gesperrt.' };
+    fs.writeFileSync(licFile(), JSON.stringify({ key: v.key, activated: new Date().toISOString() }));
+    evalLicense();
+    log('Lizenz aktiviert: ' + v.payload.id);
+    refreshBanList();
+    return { ok: true, license: licState };
+  });
+  ipcMain.handle('license:remove', () => { try { fs.unlinkSync(licFile()); } catch (e) {} evalLicense(); log('Lizenz entfernt'); return licState; });
+  ipcMain.handle('license:openFile', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Lizenzdatei öffnen', filters: [{ name: 'LeitDim-Lizenz', extensions: ['leitdim-lizenz', 'txt'] }], properties: ['openFile'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    return fs.readFileSync(r.filePaths[0], 'utf8');
+  });
+  ipcMain.handle('update:get', () => (updater ? updater.getState() : { state: 'idle' }));
+  ipcMain.handle('update:check', () => (updater ? updater.check({ manual: true }) : null));
+  ipcMain.handle('update:dismissResult', () => (updater ? updater.dismissResult() : { state: 'idle' }));
+  ipcMain.on('setDirty', (e, v) => { dirty = !!v; });
+  ipcMain.on('setTitle', (e, t) => { if (win) win.setTitle(String(t)); });
+  ipcMain.on('closeNow', () => { allowClose = true; if (win) win.close(); });
+  ipcMain.on('appVersion', (e) => { e.returnValue = app.getVersion(); });
+  ipcMain.on('isSmoke', (e) => { e.returnValue = !!SMOKE; });
+}
+
+/* ---------- Beenden und Update einspielen ---------- */
+function quitApp() {
+  if (!quitPromise) quitPromise = doQuit();
+  return quitPromise;
+}
+async function doQuit() {
+  quitting = true;
+  // Projekte sind gespeichert (das Fenster fragt beim Schliessen nach). Ein bereitliegendes Update jetzt einspielen –
+  // nie beim Herunterfahren von Windows. startInstall() kehrt erst zurück, wenn der Helfer sicher läuft.
+  if (updater && updater.hasPending() && !sessionEnding) {
+    for (const w of BrowserWindow.getAllWindows()) { try { w.hide(); } catch (e) {} }
+    try {
+      const r = await updater.startInstall({ relaunch: pendingRelaunch });
+      log(r.started ? `Update: Einspielen gestartet (${r.mode})` : `Update nicht eingespielt: ${r.error}`);
+    } catch (e) { log('Update nicht eingespielt: ' + e.message); }
   }
-  win.webContents.send('busy', { on: false });
-  shell.openPath(r.filePath);
-  return r.filePath;
-});
-ipcMain.handle('confirm', async (e, msg) => dialog.showMessageBoxSync(win, { type: 'question', buttons: ['Ja', 'Abbrechen'], defaultId: 0, cancelId: 1, title: 'LeitDim', message: msg }) === 0);
-ipcMain.handle('startupFile', () => startupFile());
-ipcMain.handle('license:get', () => licState);
-ipcMain.handle('license:activate', (e, key) => {
-  const v = Lizenz.verify(key);
-  if (!v.ok) return { ok: false, error: v.error };
-  if (Lizenz.isExpired(v.payload)) return { ok: false, error: `Diese Lizenz ist am ${v.payload.ex} abgelaufen.` };
-  const ban = readJson(banFile(), { ids: [] });
-  if ((ban.ids || []).includes(v.payload.id)) return { ok: false, error: 'Diese Lizenz wurde gesperrt.' };
-  fs.writeFileSync(licFile(), JSON.stringify({ key: v.key, activated: new Date().toISOString() }));
-  evalLicense();
-  log('Lizenz aktiviert: ' + v.payload.id);
-  refreshBanList();
-  return { ok: true, license: licState };
-});
-ipcMain.handle('license:remove', () => { try { fs.unlinkSync(licFile()); } catch (e) {} evalLicense(); log('Lizenz entfernt'); return licState; });
-ipcMain.handle('license:openFile', async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Lizenzdatei öffnen', filters: [{ name: 'LeitDim-Lizenz', extensions: ['leitdim-lizenz', 'txt'] }], properties: ['openFile'] });
-  if (r.canceled || !r.filePaths[0]) return null;
-  return fs.readFileSync(r.filePaths[0], 'utf8');
-});
-ipcMain.handle('update:get', () => (updater ? updater.getState() : { state: 'idle' }));
-ipcMain.handle('update:check', () => (updater ? updater.check() : null));
-ipcMain.on('setDirty', (e, v) => { dirty = !!v; });
-ipcMain.on('setTitle', (e, t) => { if (win) win.setTitle(String(t)); });
-ipcMain.on('closeNow', () => { allowClose = true; if (win) win.close(); });
-ipcMain.on('appVersion', (e) => { e.returnValue = app.getVersion(); });
-ipcMain.on('isSmoke', (e) => { e.returnValue = !!SMOKE; });
+  log('beendet');
+  app.quit();
+}
+
+/* ---------- Update-Test (nur Build-Server) ---------- */
+async function runUpdateTest() {
+  updater = createUpdater({ prefix: 'LeitDim', appId: 'leitdim', folderAsset: true, log });
+  const out = await updater.prepareTest(UPDATE_TEST); // legt die Testdatei als Update bereit, schreibt das Ergebnis
+  log(`Update-Test: ${out.ok ? 'bereit' : 'Fehler ' + out.error} (${out.mode})`);
+  if (!out.ok) { app.exit(1); return; }
+  pendingRelaunch = true; // wie «Jetzt neu starten»
+  await quitApp();
+}
 
 /* ---------- Start ---------- */
-const gotLock = SMOKE ? true : app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+if (!UPDATE_HELPER) startApp();
+
+function startApp() {
+  process.on('uncaughtException', (err) => { log('FEHLER ' + (err && err.stack || err)); try { if (!SMOKE && !UPDATE_TEST) dialog.showErrorBox('LeitDim – Fehler', String(err && err.stack || err)); } catch (e) {} });
+  registerIpc();
+  const gotLock = SMOKE ? true : app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+    return;
+  }
+  app.on('second-instance', () => {
+    if (quitting || !win || win.isDestroyed()) return; // beim Beenden (Update wird eingespielt) nichts mehr anzeigen
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
   app.whenReady().then(() => {
     log(`--- LeitDim ${app.getVersion()} (${process.arch}, ${process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'Ordner'}) startet – ${process.execPath}`);
+    if (UPDATE_TEST) return runUpdateTest();
     mark('app bereit');
     evalLicense();
+    if (!SMOKE) {
+      updater = createUpdater({ prefix: 'LeitDim', appId: 'leitdim', folderAsset: true, log, onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send('update', s); } });
+      updater.startup(); // Ergebnis des letzten Updates (Meldung in der Oberfläche), danach aufräumen
+    }
     buildMenu();
     createSplash();
     createWindow();
     if (!SMOKE) {
-      updater = createUpdater({ prefix: 'LeitDim', folderAsset: true, log, onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send('update', s); } });
       setTimeout(() => { refreshBanList(); updater.check(); }, 4000);
       setInterval(() => { refreshBanList(); updater.check(); }, 6 * 3600 * 1000);
     }
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', () => { if (updater) updater.installOnQuit(); log('beendet'); });
+  app.on('before-quit', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    // Ein offenes Fenster zuerst normal schliessen (fragt bei ungespeicherten Änderungen nach); danach geht es über
+    // window-all-closed → app.quit() wieder hierher.
+    if (win && !win.isDestroyed() && !sessionEnding) { win.close(); return; }
+    quitApp();
+  });
 }

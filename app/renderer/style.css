@@ -38,7 +38,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .num, td.n, .mono { font-variant-numeric: tabular-nums; }
 
 /* ---------- Layout ---------- */
-#app { display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100vh; }
+#app { display: grid; grid-template-rows: auto auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100vh; }
+#app > .toolbar { grid-row: 1; }
+#app > .updbar { grid-row: 2; }
+#app > .main { grid-row: 3; }
+#app > .statusbar { grid-row: 4; }
 .main { display: grid; grid-template-columns: 260px minmax(520px, 1fr) 380px; min-height: 0; }
 
 
@@ -373,6 +377,18 @@ body.enter .results { animation: fadeUp 0.5s 0.15s both; }
 .statusbar .lic.test { color: var(--warn); background: var(--warn-bg); border-color: #f0dcc0; }
 .statusbar .lic.test svg { stroke: var(--warn); }
 .statusbar .upd.ready { color: var(--accent); font-weight: 600; }
+.statusbar .upd.manual { color: var(--warn); font-weight: 600; cursor: pointer; text-decoration: underline dotted; }
+
+/* ---------- Meldung nach einem Update ---------- */
+.updbar { display: flex; align-items: center; gap: 10px; padding: 7px 14px; font-size: 12.5px; line-height: 1.4; border-bottom: 1px solid var(--line); }
+.updbar[hidden] { display: none; }
+.updbar > svg { width: 16px; height: 16px; flex: none; stroke-width: 2.2; }
+.updbar .grow { flex: 1; min-width: 0; }
+.updbar .btn.sm { height: 26px; padding: 0 12px; font-size: 12px; flex: none; }
+.updbar.ok { background: var(--ok-bg); color: #0b4f0a; border-bottom-color: #cfe8cf; }
+.updbar.ok > svg { stroke: var(--ok); }
+.updbar.warn { background: var(--warn-bg); color: #5c3a00; border-bottom-color: #f0dcc0; }
+.updbar.warn > svg { stroke: var(--warn); }
 .dot.lock { background: none; width: 14px; height: 14px; margin-top: 2px; }
 .dot.lock svg { width: 13px; height: 13px; stroke: var(--faint); }
 #circuitList li.locked .t, #circuitList li.locked small { color: var(--faint); }

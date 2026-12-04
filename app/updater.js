@@ -1,13 +1,28 @@
-// LeitDim – vollautomatische Updates über GitHub Releases (Ordner- und portable Version).
-// Lädt im Hintergrund herunter und installiert beim Schliessen des Programms.
+// LeitDim – automatische Updates über GitHub Releases (Ordner- und portable Version).
+// Identisch in app/ und admin/ (Test).
+//
+// Ablauf: neuestes Release in 2014patrick/leitdim-releases lesen → nur neuere Versionen → Datei für Variante und
+// Architektur im Hintergrund laden (Grösse und SHA-256 geprüft) → mit dem gemeinsamen Update-Kern bereitlegen
+// (Ordner-Version: vorab in %TEMP% entpackt und geprüft) → beim Beenden einspielen (main.js, nach dem Speichern).
+// Eingespielt wird ohne PowerShell und ohne Konsolenprogramm:
+//   portabel: ein zweiter Prozess der App (Helfer) wartet, bis LeitDim beendet ist, und tauscht die EXE
+//   Ordner:   die neue Version startet aus %TEMP% als Helfer und ersetzt im Programmordner ihre eigenen Dateien
+// Lizenz, Einstellungen und Projekte liegen nicht im Programmordner und bleiben unberührt. Das Ergebnis steht in
+// update-status.json und wird beim nächsten Start einmal gemeldet. Einzelheiten: vendor/sphere-core/electron/update.
 'use strict';
 const { app, net } = require('electron');
-const fs = require('fs');
-const path = require('path');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const fsp = require('fs/promises');
+const path = require('path');
+const upd = require('./vendor/sphere-core/electron/update/index.cjs');
 
-const REPO = '2014patrick/leitdim';
+const REPO = '2014patrick/leitdim-releases';
+const DOWNLOAD_PAGE = `https://github.com/${REPO}/releases/latest`;
+const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
+const ASSET_URL_PREFIX = `https://github.com/${REPO}/releases/download/`;
+const MIN_SIZE = 1e6;
+const MAX_SIZE = 800e6;
+const IDLE_TIMEOUT_MS = 90000; // Download bricht ab, wenn so lange nichts mehr kommt
 
 function cmpVer(a, b) {
   const pa = String(a).replace(/^v/, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
@@ -16,100 +31,225 @@ function cmpVer(a, b) {
   return 0;
 }
 
-function createUpdater({ prefix, folderAsset, log, onState }) {
-  // prefix: 'LeitDim' oder 'LeitDim-Lizenzen'; folderAsset: true, wenn es eine Ordner-ZIP gibt
-  const dir = path.join(app.getPath('userData'), 'updates');
-  const portableFile = process.env.PORTABLE_EXECUTABLE_FILE || null;
-  const mode = portableFile ? 'portable' : 'ordner';
-  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
-  let pending = null;
-  let state = { state: 'idle', current: app.getVersion(), mode };
-  const set = (s) => { state = Object.assign({ current: app.getVersion(), mode }, s); try { onState && onState(state); } catch (e) {} };
-
-  async function fetchJson(url) {
-    const r = await net.fetch(url, { headers: { 'User-Agent': `${prefix}/${app.getVersion()}`, Accept: 'application/vnd.github+json' }, cache: 'no-store' });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return r.json();
-  }
-
-  async function check() {
-    if (!app.isPackaged) { set({ state: 'dev' }); return state; }
-    if (mode === 'ordner' && !folderAsset) { set({ state: 'unsupported' }); return state; }
-    try {
-      set({ state: 'checking' });
-      const rel = await fetchJson(`https://api.github.com/repos/${REPO}/releases/latest`);
-      const ver = String(rel.tag_name || '').replace(/^v/, '');
-      if (!ver || cmpVer(ver, app.getVersion()) <= 0) { set({ state: 'current', latest: ver }); log(`Update: aktuell (${app.getVersion()}, neueste ${ver || '–'})`); return state; }
-      const name = mode === 'portable' ? `${prefix}-${ver}-portable-${arch}.exe` : `${prefix}-${ver}-${arch}-Ordner.zip`;
-      const asset = (rel.assets || []).find((a) => a.name === name);
-      if (!asset) { set({ state: 'noasset', latest: ver }); log(`Update ${ver}: Datei ${name} fehlt im Release`); return state; }
-      fs.mkdirSync(dir, { recursive: true });
-      const target = path.join(dir, name);
-      if (!(fs.existsSync(target) && fs.statSync(target).size === asset.size)) {
-        set({ state: 'downloading', latest: ver });
-        log(`Update ${ver}: lade ${name} (${Math.round(asset.size / 1e6)} MB)`);
-        const r = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': `${prefix}/${app.getVersion()}` } });
-        if (!r.ok) throw new Error(`Download HTTP ${r.status}`);
-        const buf = Buffer.from(await r.arrayBuffer());
-        if (buf.length !== asset.size) throw new Error('Download unvollständig');
-        if (asset.digest && /^sha256:/.test(asset.digest)) {
-          const h = crypto.createHash('sha256').update(buf).digest('hex');
-          if (h !== asset.digest.slice(7)) throw new Error('Prüfsumme stimmt nicht');
-        }
-        fs.writeFileSync(target + '.part', buf);
-        fs.renameSync(target + '.part', target);
-      }
-      pending = { version: ver, file: target, mode };
-      set({ state: 'ready', latest: ver, notes: rel.body || '' });
-      log(`Update ${ver}: bereit, wird beim Schliessen installiert`);
-    } catch (e) {
-      set({ state: 'error', error: e.message });
-      log('Update-Fehler: ' + e.message);
-    }
-    return state;
-  }
-
-  function installOnQuit() {
-    if (!pending) return false;
-    try {
-      const script = path.join(dir, 'installieren.ps1');
-      fs.writeFileSync(script, `param([int]$AppPid, [string]$Mode, [string]$Source, [string]$Target, [string]$Log)
-$ErrorActionPreference = 'Stop'
-function L($m) { Add-Content -LiteralPath $Log -Value ("{0:yyyy-MM-dd HH:mm:ss} [Update] {1}" -f (Get-Date), $m) }
-try {
-  try { Wait-Process -Id $AppPid -Timeout 90 -ErrorAction SilentlyContinue } catch {}
-  Start-Sleep -Milliseconds 1200
-  if ($Mode -eq 'portable') {
-    $ok = $false
-    for ($i = 0; $i -lt 45 -and -not $ok; $i++) { try { Copy-Item -LiteralPath $Source -Destination $Target -Force; $ok = $true } catch { Start-Sleep -Seconds 1 } }
-    if (-not $ok) { throw "Datei gesperrt: $Target" }
-  } else {
-    $tmp = Join-Path $env:TEMP ("leitdim-update-" + [guid]::NewGuid().ToString('N'))
-    Expand-Archive -LiteralPath $Source -DestinationPath $tmp -Force
-    $src = Get-ChildItem -LiteralPath $tmp -Directory | Select-Object -First 1
-    $rc = 0
-    for ($i = 0; $i -lt 5; $i++) { & robocopy $src.FullName $Target /E /IS /IT /R:5 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null; $rc = $LASTEXITCODE; if ($rc -lt 8) { break }; Start-Sleep -Seconds 2 }
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    if ($rc -ge 8) { throw "robocopy Fehler $rc" }
-  }
-  Remove-Item -LiteralPath $Source -Force -ErrorAction SilentlyContinue
-  L "installiert: $Target"
-} catch { L ("FEHLER: " + $_.Exception.Message) }
-`, 'utf8');
-      const target = pending.mode === 'portable' ? process.env.PORTABLE_EXECUTABLE_FILE : path.dirname(process.execPath);
-      const logFile = path.join(app.getPath('userData'), `${prefix === 'LeitDim' ? 'leitdim' : 'lizenzen'}.log`);
-      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script, '-AppPid', String(process.pid), '-Mode', pending.mode, '-Source', pending.file, '-Target', target, '-Log', logFile], { detached: true, stdio: 'ignore', windowsHide: true });
-      p.unref();
-      log(`Update ${pending.version}: Installation gestartet (${pending.mode} → ${target})`);
-      pending = null;
-      return true;
-    } catch (e) {
-      log('Update-Installation fehlgeschlagen: ' + e.message);
-      return false;
-    }
-  }
-
-  return { check, installOnQuit, getState: () => state, hasPending: () => !!pending, mode };
+/** Name der Datei im Release: LeitDim-1.2.3-portable-x64.exe bzw. LeitDim-1.2.3-x64-Ordner.zip */
+function assetName(prefix, version, mode, arch) {
+  return mode === 'portable' ? `${prefix}-${version}-portable-${arch}.exe` : `${prefix}-${version}-${arch}-Ordner.zip`;
 }
 
-module.exports = { createUpdater, cmpVer };
+const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Aufräumen beim Start: geladene Updates, die nicht neuer sind als die laufende Version, halbe Downloads, Alt-Skript. */
+function cleanupRules(prefix, dir) {
+  return [
+    { dir, match: new RegExp(`^${reEsc(prefix)}-(?<version>\\d+\\.\\d+\\.\\d+)-(?:portable-(?:x64|arm64)\\.exe|(?:x64|arm64)-Ordner\\.zip)(?:\\.(?<partial>part))?$`) },
+    { dir, match: /^installieren\.ps1$/, minAgeMs: 60000 }, // nie ausgeführtes Skript der Versionen bis 1.2.1
+  ];
+}
+
+/**
+ * prefix: 'LeitDim' oder 'LeitDim-Lizenzen' (Dateinamen im Release) · appId: 'leitdim' bzw. 'leitdim-lizenzen'
+ * (Helfer-Schalter, nie ändern) · folderAsset: true, wenn es eine Ordner-Version (ZIP) gibt.
+ * Die übrigen Angaben sind nur für Tests (Standard: Electron und der laufende Prozess).
+ *
+ * Reihenfolge in main.js: startup() vor dem ersten Fenster (Ergebnis des letzten Updates, danach aufräumen),
+ * check() beim Start und alle 6 Stunden, startInstall() beim Beenden.
+ */
+function createUpdater(opts) {
+  const { prefix, appId, folderAsset, log = () => {}, onState } = opts;
+  const fetchFn = opts.fetch || ((url, o) => net.fetch(url, o));
+  const isPackaged = opts.isPackaged !== undefined ? !!opts.isPackaged : app.isPackaged;
+  const current = opts.currentVersion || app.getVersion();
+  const userData = opts.userData || app.getPath('userData');
+  const arch = (opts.arch || process.arch) === 'arm64' ? 'arm64' : 'x64';
+  const dir = path.join(userData, 'updates');
+  const ua = `${prefix}/${current}`;
+  const d = upd.detectMode({ isPackaged, execPath: opts.execPath, env: opts.env, uninstaller: null, ordner: !!folderAsset });
+  const core = upd.createUpdateCore({
+    appId,
+    currentVersion: current,
+    mode: d.mode,
+    target: d.target,
+    exeName: d.mode === 'ordner' ? d.exeName : undefined,
+    keep: [],
+    statusFile: path.join(userData, upd.STATUS_FILE),
+    cleanupRules: cleanupRules(prefix, dir),
+    platform: opts.platform,
+    execPath: opts.execPath,
+    pid: opts.pid,
+    ppid: opts.ppid,
+    tempDir: opts.tempDir,
+    launch: opts.launch,
+    log: { warn: (...a) => log('Update: ' + a.join(' ')), info: (...a) => log('Update: ' + a.join(' ')) },
+  });
+  const mode = d.mode;
+  let state = { state: 'idle' };
+  let lastResult = null;
+  let busy = false;
+  let lastProgress = -1;
+  let cleaned = Promise.resolve();
+  let failed = null; // { version, error } – in dieser Sitzung nicht nochmals laden (ausser «Nach Updates suchen»)
+
+  const publicState = () => ({ ...state, current, mode, supported: core.supported(), lastResult });
+  const set = (s) => {
+    state = s;
+    try { if (onState) onState(publicState()); } catch (e) { /* Oberfläche zu – egal */ }
+  };
+
+  /** Beim Start (vor dem ersten Fenster): Ergebnis des letzten Updates einmal auswerten, danach aufräumen. */
+  function startup() {
+    let r = null;
+    try { r = core.evaluateLastUpdate(); } catch (e) { log('Update-Status nicht lesbar: ' + e.message); }
+    if (r) {
+      lastResult = { ok: !!r.ok, version: r.version, from: r.from || null, error: r.ok ? null : r.error || null, downloadPage: DOWNLOAD_PAGE };
+      log(r.ok ? `Update auf ${r.version} eingespielt (von ${r.from || '?'})` : `Update auf ${r.version} nicht eingespielt: ${r.error || 'unbekannt'}`);
+    }
+    // erst NACH der Auswertung: sie schützt die Ordner, aus denen der Helfer eben noch lief
+    cleaned = core.cleanupDownloads().then((list) => { if (list.length) log(`Update: ${list.length} alte Datei(en) aufgeräumt`); }).catch(() => {});
+    return lastResult;
+  }
+
+  async function getJson(url) {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 30000);
+    try {
+      const r = await fetchFn(url, { headers: { 'User-Agent': ua, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, cache: 'no-store', signal: ac.signal });
+      if (r.status === 404) return null; // noch keine Version veröffentlicht
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return await r.json();
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  /** Lädt url nach file (über file.part), prüft die Grösse und gibt den SHA-256 zurück. */
+  async function download(url, file, size, version) {
+    const part = file + '.part';
+    await fsp.rm(part, { force: true });
+    const ac = new AbortController();
+    let idle = null;
+    const arm = () => { clearTimeout(idle); idle = setTimeout(() => ac.abort(), IDLE_TIMEOUT_MS); };
+    const hash = crypto.createHash('sha256');
+    let got = 0;
+    let fh = null;
+    try {
+      arm();
+      const r = await fetchFn(url, { headers: { 'User-Agent': ua, Accept: 'application/octet-stream' }, cache: 'no-store', signal: ac.signal });
+      if (!r.ok || !r.body) throw new Error(`Download HTTP ${r.status}`);
+      fh = await fsp.open(part, 'w');
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        arm();
+        got += value.length;
+        if (got > size) throw new Error('Download grösser als angekündigt – abgebrochen');
+        hash.update(value);
+        await fh.write(value);
+        const p = Math.floor((got / size) * 100);
+        if (p !== lastProgress) { lastProgress = p; set({ state: 'downloading', latest: version, progress: p }); }
+      }
+      await fh.sync();
+      await fh.close();
+      fh = null;
+      if (got !== size) throw new Error('Download unvollständig');
+      await fsp.rm(file, { force: true });
+      await fsp.rename(part, file);
+      return hash.digest('hex');
+    } catch (e) {
+      if (fh) await fh.close().catch(() => {});
+      await fsp.rm(part, { force: true }).catch(() => {});
+      throw e && e.name === 'AbortError' ? new Error('Download abgebrochen (keine Antwort vom Server)') : e;
+    } finally {
+      clearTimeout(idle);
+    }
+  }
+
+  /** Neueste Version suchen, laden, prüfen und bereitlegen. Gibt den Zustand zurück, wirft nie. */
+  async function check({ manual = false } = {}) {
+    if (busy || core.hasPending()) return publicState(); // läuft schon bzw. liegt schon bereit
+    busy = true;
+    try {
+      await cleaned;
+      if (!isPackaged) { set({ state: 'dev' }); return publicState(); }
+      if (!core.supported()) { set({ state: 'unsupported' }); return publicState(); }
+      set({ state: 'checking' });
+      const rel = await getJson(API_LATEST);
+      const tag = rel && !rel.draft && !rel.prerelease ? String(rel.tag_name || '') : '';
+      const ver = tag.replace(/^v/, '');
+      if (!ver) { set({ state: 'current', latest: null }); log(`Update: noch keine Version in ${REPO}`); return publicState(); }
+      if (!upd.isValidVersion(ver)) throw new Error(`Unbekannte Versionsangabe «${tag.slice(0, 30)}»`);
+      if (upd.compareVersions(ver, current) <= 0) { set({ state: 'current', latest: ver }); log(`Update: aktuell (${current}, neueste ${ver})`); return publicState(); }
+      if (failed && failed.version === ver && !manual) { set({ state: 'error', latest: ver, error: failed.error }); return publicState(); }
+
+      const name = assetName(prefix, ver, mode, arch);
+      const asset = (rel.assets || []).find((a) => a && a.name === name && (!a.state || a.state === 'uploaded'));
+      if (!asset) { set({ state: 'noasset', latest: ver }); log(`Update ${ver}: Datei ${name} fehlt im Release`); return publicState(); }
+      if (!Number.isInteger(asset.size) || asset.size < MIN_SIZE || asset.size > MAX_SIZE) throw new Error(`Update ${ver}: Dateigrösse ungültig`);
+      const url = String(asset.browser_download_url || '');
+      if (!url.startsWith(ASSET_URL_PREFIX)) throw new Error(`Update ${ver}: Download-Adresse unerwartet`);
+      const want = /^sha256:[0-9a-f]{64}$/.test(asset.digest || '') ? asset.digest.slice(7) : null;
+      if (!want) log(`Update ${ver}: GitHub liefert keine Prüfsumme – nur die Grösse wird geprüft`);
+
+      await fsp.mkdir(dir, { recursive: true });
+      const file = path.join(dir, name);
+      // Schon geladen (z. B. weil das Einspielen beim letzten Mal nicht klappte)? Dann nicht nochmals laden.
+      let sum = null;
+      const st = await fsp.stat(file).catch(() => null);
+      if (st && st.isFile() && st.size === asset.size) {
+        sum = await upd.sha256File(file);
+        if (want && sum !== want) { await fsp.rm(file, { force: true }); sum = null; }
+      }
+      if (!sum) {
+        lastProgress = -1;
+        set({ state: 'downloading', latest: ver, progress: 0 });
+        log(`Update ${ver}: lade ${name} (${Math.round(asset.size / 1e6)} MB)`);
+        sum = await download(url, file, asset.size, ver);
+        if (want && sum !== want) {
+          await fsp.rm(file, { force: true });
+          failed = { version: ver, error: 'Prüfsumme des Downloads stimmt nicht – Update verworfen' };
+          throw new Error(failed.error);
+        }
+      }
+      set({ state: 'preparing', latest: ver });
+      try {
+        await core.stage({ file, version: ver, sha256: sum, size: asset.size }); // Ordner: entpacken + prüfen
+      } catch (e) {
+        if (/schreibgeschützt/i.test(e.message)) {
+          // z. B. Ordner-Version unter C:\Programme: Datei behalten, Benutzer installiert von Hand
+          set({ state: 'manual', latest: ver, error: e.message });
+          log(`Update ${ver}: ${e.message}`);
+          return publicState();
+        }
+        await fsp.rm(file, { force: true }).catch(() => {});
+        failed = { version: ver, error: e.message };
+        throw e;
+      }
+      failed = null;
+      set({ state: 'ready', latest: ver, notes: String(rel.body || '').slice(0, 4000) });
+      log(`Update ${ver}: geprüft und bereit, wird beim Schliessen eingespielt (${mode})`);
+    } catch (e) {
+      const msg = e && e.name === 'AbortError' ? 'Keine Antwort von GitHub' : (e && e.message) || String(e);
+      set({ state: 'error', latest: state.latest, error: msg });
+      log('Update-Fehler: ' + msg);
+    } finally {
+      busy = false;
+    }
+    return publicState();
+  }
+
+  return {
+    startup,
+    check,
+    dismissResult: () => { lastResult = null; set(state); return publicState(); },
+    getState: publicState,
+    hasPending: () => core.hasPending(),
+    /** Beim Beenden (nach dem Speichern, nie beim Herunterfahren): { started, mode?, error? } */
+    startInstall: (o) => core.startInstall(o),
+    /** Nur Build-Server: Update-Test aus der echten App (--sphere-update-test=… mit SPHERE_UPDATE_TEST_OUT). */
+    prepareTest: (req) => upd.prepareUpdateTest(core, req),
+    mode,
+    core,
+  };
+}
+
+module.exports = { createUpdater, cmpVer, assetName, cleanupRules, REPO, DOWNLOAD_PAGE };

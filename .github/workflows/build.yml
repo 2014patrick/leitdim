@@ -1,12 +1,17 @@
 name: Build & Test
 
-# Sparsam (siehe Projekt-Notiz «GitHub Actions sparsam nutzen»):
-# - Jeder Push: nur schnelle Linux-Tests (Rechenkern, Lizenz, Update-Namen, Syntax), ca. 20 s.
-# - Windows-Build + Test in den VMs (x64 und ARM64) nur
-#     a) vor dem Veröffentlichen einer neuen Version (neue Version in app/package.json auf main oder Tag vX.Y.Z),
-#     b) von Hand über «Run workflow».
-# - Release-Dateien gehen direkt in einen Entwurf des Releases; veröffentlicht wird erst,
-#   wenn beide Windows-VMs grün sind. Keine grossen EXEs als Artefakte, Testergebnisse nur 3 Tage.
+# Sparsam (GitHub Actions):
+# - Jeder Push auf main: nur schnelle Linux-Tests (Rechenkern, Lizenz, Update-Ablauf, Kern-Kopien, Syntax).
+# - Windows-Build und Tests in den VMs (x64 und ARM64) nur
+#     a) beim Veröffentlichen: Tag vX.Y.Z (Release im Browser oder Lizenzverwaltung «Versionen»),
+#     b) von Hand über «Run workflow» – dann wird NICHTS veröffentlicht.
+#   In den VMs: Start der Ordner-, Portable- und Lizenzverwaltungs-Version und das Update aus der echten App heraus
+#   (vendor/sphere-core/ci/windows-update-test.ps1) für LeitDim portabel, LeitDim Ordner und die Lizenzverwaltung.
+# - Veröffentlicht wird im öffentlichen Repo 2014patrick/leitdim-releases (Downloads, Updates, Sperrliste).
+#   Secret RELEASES_TOKEN: fine-grained Token, nur Repository «leitdim-releases», Permissions «Contents: Read and write».
+#   Solange dieses Repo öffentlich ist, zusätzlich wie bisher auch hier (LeitDim bis 1.2.1 sucht Updates hier).
+# - Release-Dateien gehen direkt in Release-Entwürfe; veröffentlicht wird erst, wenn beide Windows-VMs grün sind.
+#   Keine grossen EXEs als Artefakte, Testergebnisse nur 3 Tage.
 # - Windows von Hand: gh api -X POST repos/2014patrick/leitdim/actions/workflows/build.yml/dispatches -f ref=main
 
 on:
@@ -17,7 +22,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  RELEASES_REPO: 2014patrick/leitdim-releases
 
 # Linux-Tests eines älteren Pushs werden abgebrochen; Windows-Build und Veröffentlichen nie
 # (eigene Gruppen ohne Abbruch, damit kein Release halb hochgeladen stehen bleibt).
@@ -26,14 +34,17 @@ jobs:
     name: Tests (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write # nur für den Release-Entwurf hier (Übergang, nur bei Tags)
     concurrency:
       group: tests-${{ github.ref }}
-      cancel-in-progress: true
+      cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
     outputs:
       version: ${{ steps.plan.outputs.version }}
       release: ${{ steps.plan.outputs.release }}
-      release_id: ${{ steps.plan.outputs.release_id }}
       windows: ${{ steps.plan.outputs.windows }}
+      release_id: ${{ steps.neu.outputs.release_id }}
+      alt_id: ${{ steps.alt.outputs.alt_id }}
     steps:
       - uses: actions/checkout@v4
 
@@ -45,57 +56,125 @@ jobs:
         run: |
           git ls-files '*.js' '*.cjs' '*.mjs' | while read -r f; do node --check "$f"; done
 
+      - name: Kopien des Update-Kerns unverändert
+        run: |
+          node app/vendor/sphere-core/scripts/sync.mjs --check . --dest app/vendor/sphere-core
+          node admin/vendor/sphere-core/scripts/sync.mjs --check . --dest admin/vendor/sphere-core
+
       - name: Rechenkern, Lizenz und Update testen
         run: node --test "tests/*.test.js"
 
-      - name: Veröffentlichen? (Version prüfen, Release-Entwurf anlegen)
+      - name: Veröffentlichen? (Version prüfen)
         id: plan
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V=$(jq -r .version app/package.json); fi
+          [[ "$V" =~ ^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$ ]] || { echo "::error::Version «$V» ungültig (Format 1.2.3)"; exit 1; }
+          R=false; W=false
+          [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]] && R=true
+          [[ "$R" == "true" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && W=true
           echo "version=$V" >> "$GITHUB_OUTPUT"
-          R=false; ID=""
-          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            # vorhandenes Release (auch Entwurf) zu dieser Version suchen
-            INFO=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name==\"v$V\") | \"\(.id) \(.draft)\"" | head -1)
-            if [[ -z "$INFO" ]]; then
-              R=true
-            elif [[ "${INFO#* }" == "true" ]]; then
-              R=true; ID="${INFO%% *}"   # Entwurf von einem abgebrochenen Lauf weiterverwenden
-            fi
-          fi
-          if [[ "$R" == "true" && -z "$ID" ]]; then
-            cat > notes.md <<NOTES
-          ## LeitDim $V
+          echo "release=$R" >> "$GITHUB_OUTPUT"
+          echo "windows=$W" >> "$GITHUB_OUTPUT"
+          echo "Version $V – veröffentlichen: $R – Windows-Build: $W"
 
+      - name: Release-Notizen
+        if: steps.plan.outputs.release == 'true'
+        env:
+          V: ${{ steps.plan.outputs.version }}
+        run: |
+          {
+            # versionseigene Notizen zuerst (z. B. der WICHTIG-Hinweis in 1.2.2), danach die Dateiliste
+            if [[ -f "release-notes/$V.md" ]]; then cat "release-notes/$V.md"; echo; echo; else echo "## LeitDim $V"; echo; fi
+            cat <<NOTES
           **Welche Datei?**
 
           | Datei | Für |
           |---|---|
-          | \`LeitDim-$V-arm64-Ordner.zip\` | Windows auf ARM (z. B. Snapdragon) – **schnellster Start**, einmal entpacken |
           | \`LeitDim-$V-x64-Ordner.zip\` | Normale Windows-PCs (Intel/AMD) – **schnellster Start**, einmal entpacken |
-          | \`LeitDim-$V-portable-arm64.exe\` / \`-x64.exe\` | Einzelne Datei, startet ohne Entpacken (etwas langsamer) |
+          | \`LeitDim-$V-arm64-Ordner.zip\` | Windows auf ARM (z. B. Snapdragon) – **schnellster Start**, einmal entpacken |
+          | \`LeitDim-$V-portable-x64.exe\` / \`-arm64.exe\` | Einzelne Datei, startet ohne Entpacken (etwas langsamer) |
           | \`LeitDim-Lizenzen-$V-portable-*.exe\` | Lizenzverwaltung (nur für den Herausgeber) |
 
-          Installierte Versionen aktualisieren sich automatisch: Das Update wird im Hintergrund geladen und beim Schliessen installiert.
+          LeitDim aktualisiert sich selbst: Das Update wird im Hintergrund geladen, geprüft und beim Schliessen eingespielt. Lizenz, Einstellungen und Projekte bleiben erhalten.
 
-          Alle Dateien wurden in Windows-VMs (x64 und ARM64) gebaut und automatisch getestet.
+          Alle Dateien wurden in Windows-VMs (x64 und ARM64) gebaut und automatisch getestet – auch das Update aus der App heraus.
           NOTES
-            ID=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$V" -f target_commitish="$GITHUB_SHA" \
-                 -f name="LeitDim $V" -F draft=true -f body="$(cat notes.md)" --jq .id)
+          } > notes.md
+          cat notes.md
+
+      - name: Releases-Repo vorbereiten und Release-Entwurf anlegen (leitdim-releases)
+        id: neu
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN_HIER: ${{ github.token }}
+          V: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          RR="$RELEASES_REPO"
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Secret RELEASES_TOKEN fehlt (fine-grained Token, nur leitdim-releases, «Contents: Read and write»)"; exit 1
           fi
-          W=false
-          [[ "$R" == "true" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]] && W=true
-          echo "release=$R" >> "$GITHUB_OUTPUT"
+          gh api "repos/$RR" --jq '"Releases-Repo: \(.full_name) (öffentlich: \(.private|not))"'
+          # Schon veröffentlicht? Dann nichts überschreiben. Entwurf von einem abgebrochenen Lauf weiterverwenden.
+          INFO=$(gh api "repos/$RR/releases?per_page=50" --jq ".[] | select(.tag_name==\"v$V\") | \"\(.id) \(.draft)\"" | head -1 || true)
+          if [[ -n "$INFO" && "${INFO#* }" == "false" ]]; then
+            echo "::error::v$V ist in $RR schon veröffentlicht – nichts verändert"; exit 1
+          fi
+          # Leeres Repo: README und Sperrliste anlegen (erster Commit), nur wenn sie fehlen
+          if ! gh api "repos/$RR/contents/README.md" --silent 2>/dev/null; then
+            gh api -X PUT "repos/$RR/contents/README.md" -f message="README" -f content="$(base64 -w0 release-repo/README.md)" --silent
+            echo "README.md angelegt"
+          fi
+          if ! gh api "repos/$RR/contents/lizenzen/gesperrt.json" --silent 2>/dev/null; then
+            # aktuelle Liste vom Stand main dieses Repos (die Lizenzverwaltung bis 1.2.1 schreibt dorthin)
+            GH_TOKEN="$GITHUB_TOKEN_HIER" gh api "repos/$GITHUB_REPOSITORY/contents/lizenzen/gesperrt.json?ref=main" --jq .content | base64 -d > sperrliste.json || cp lizenzen/gesperrt.json sperrliste.json
+            jq -e '.format == 1 and (.gesperrt | type == "array")' sperrliste.json > /dev/null || { echo "::error::Sperrliste hat ein unbekanntes Format"; exit 1; }
+            gh api -X PUT "repos/$RR/contents/lizenzen/gesperrt.json" -f message="Sperrliste übernommen" -f content="$(base64 -w0 sperrliste.json)" --silent
+            echo "lizenzen/gesperrt.json angelegt ($(jq '.gesperrt | length' sperrliste.json) Einträge)"
+          fi
+          BR=$(gh api "repos/$RR" --jq .default_branch)
+          if [[ "$BR" != "main" ]]; then echo "::error::$RR: Standard-Branch ist «$BR» – LeitDim liest die Sperrliste von «main»"; exit 1; fi
+          if [[ -n "$INFO" ]]; then
+            ID="${INFO%% *}"
+            gh api -X PATCH "repos/$RR/releases/$ID" -f body="$(cat notes.md)" --silent
+            echo "Entwurf $ID weiterverwendet"
+          else
+            ID=$(gh api -X POST "repos/$RR/releases" -f tag_name="v$V" -f target_commitish=main -f name="LeitDim $V" -F draft=true -f body="$(cat notes.md)" --jq .id)
+            echo "Entwurf $ID angelegt"
+          fi
           echo "release_id=$ID" >> "$GITHUB_OUTPUT"
-          echo "windows=$W" >> "$GITHUB_OUTPUT"
-          echo "Version $V – veröffentlichen: $R (Entwurf $ID) – Windows-Build: $W"
+
+      - name: Übergang – Release auch hier (solange dieses Repo öffentlich ist)
+        id: alt
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$(jq -r '.repository.private' "$GITHUB_EVENT_PATH")" != "false" ]]; then
+            echo "Repo ist privat – LeitDim bis 1.2.1 erreicht es nicht mehr, kein Release hier."; exit 0
+          fi
+          # Vorhandenes Release zum Tag (z. B. im Browser angelegt) weiterverwenden, sonst Entwurf anlegen
+          INFO=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=50" --jq ".[] | select(.tag_name==\"v$V\") | \"\(.id) \(.draft)\"" | head -1 || true)
+          if [[ -n "$INFO" ]]; then
+            ID="${INFO%% *}"
+            BODY=$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID" --jq '.body // ""')
+            if [[ -z "${BODY//[[:space:]]/}" ]]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -f body="$(cat notes.md)" --silent; fi
+            echo "Release $ID weiterverwendet (Entwurf: ${INFO#* })"
+          else
+            ID=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="v$V" -f target_commitish="$GITHUB_SHA" -f name="LeitDim $V" -F draft=true -f body="$(cat notes.md)" --jq .id)
+            echo "Entwurf $ID angelegt"
+          fi
+          echo "alt_id=$ID" >> "$GITHUB_OUTPUT"
 
   build:
     name: Windows ${{ matrix.arch }}
     needs: tests
     if: needs.tests.outputs.windows == 'true'
+    permissions:
+      contents: write # Dateien in den Release-Entwurf hier (Übergang)
     strategy:
       fail-fast: true
       matrix:
@@ -107,7 +186,7 @@ jobs:
             os: windows-11-arm
             unpacked: win-arm64-unpacked
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     concurrency:
       group: windows-${{ github.ref }}-${{ matrix.arch }}
       cancel-in-progress: false
@@ -167,7 +246,9 @@ jobs:
           Copy-Item "$env:APPDATA/LeitDim/leitdim.log" $out -ErrorAction SilentlyContinue
           if (-not (Test-Path "$out/smoke.json")) { throw 'smoke.json fehlt – App ist nicht sauber gestartet' }
           Get-Content "$out/smoke.json"
-          if (-not (Get-Content "$out/smoke.json" | ConvertFrom-Json).ok) { throw 'Smoke-Test meldet Fehler' }
+          $s = Get-Content "$out/smoke.json" | ConvertFrom-Json
+          if (-not $s.ok) { throw 'Smoke-Test meldet Fehler' }
+          if ($s.updateMode -ne 'ordner') { throw "Update-Art «$($s.updateMode)» statt «ordner»" }
 
       - name: Test in der VM – Portable-Version
         shell: pwsh
@@ -183,7 +264,9 @@ jobs:
           Start-Sleep -Seconds 3
           if (-not (Test-Path "$out/smoke.json")) { throw 'smoke.json fehlt – Portable-Version ist nicht sauber gestartet' }
           Get-Content "$out/smoke.json"
-          if (-not (Get-Content "$out/smoke.json" | ConvertFrom-Json).ok) { throw 'Smoke-Test (portable) meldet Fehler' }
+          $s = Get-Content "$out/smoke.json" | ConvertFrom-Json
+          if (-not $s.ok) { throw 'Smoke-Test (portable) meldet Fehler' }
+          if ($s.updateMode -ne 'portable') { throw "Update-Art «$($s.updateMode)» statt «portable»" }
 
       - name: Test in der VM – Lizenzverwaltung
         shell: pwsh
@@ -196,6 +279,26 @@ jobs:
           Start-Sleep -Seconds 3
           if (-not (Test-Path "$out/lizenzen-smoke.json")) { throw 'Lizenzverwaltung ist nicht sauber gestartet' }
           Get-Content "$out/lizenzen-smoke.json"
+          $s = Get-Content "$out/lizenzen-smoke.json" | ConvertFrom-Json
+          if (-not $s.ok) { throw 'Smoke-Test (Lizenzverwaltung) meldet Fehler' }
+          if ($s.updateMode -ne 'portable') { throw "Update-Art «$($s.updateMode)» statt «portable»" }
+
+      # Das Update aus der echten App heraus einspielen (Helfer, Tausch, Neustart) – LeitDim bis 1.2.1 hatte nur
+      # einen PowerShell-Weg, der nie lief. Skript aus dem gemeinsamen Kern (vendor/sphere-core/ci).
+      - name: Update aus der App heraus – LeitDim portabel
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./app/vendor/sphere-core/ci/windows-update-test.ps1 -Mode portable -App "out/release/LeitDim-$env:VERSION-portable-${{ matrix.arch }}.exe" -AppId leitdim -ExeName LeitDim.exe
+
+      - name: Update aus der App heraus – LeitDim Ordner-Version
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./app/vendor/sphere-core/ci/windows-update-test.ps1 -Mode ordner -App "out/release/LeitDim-$env:VERSION-${{ matrix.arch }}-Ordner.zip" -AppId leitdim -ExeName LeitDim.exe -Version $env:VERSION
+
+      - name: Update aus der App heraus – Lizenzverwaltung portabel
+        shell: pwsh
+        timeout-minutes: 8
+        run: ./admin/vendor/sphere-core/ci/windows-update-test.ps1 -Mode portable -App "out/release/LeitDim-Lizenzen-$env:VERSION-portable-${{ matrix.arch }}.exe" -AppId leitdim-lizenzen -ExeName "LeitDim Lizenzen.exe"
 
       - name: Testergebnisse hochladen (Screenshots, Protokoll, klein)
         if: always()
@@ -205,24 +308,31 @@ jobs:
           path: out/smoke
           retention-days: 3
 
-      - name: Dateien in den Release-Entwurf hochladen
+      - name: Dateien in die Release-Entwürfe hochladen
         if: needs.tests.outputs.release == 'true'
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          HIER_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.tests.outputs.release_id }}
+          ALT_ID: ${{ needs.tests.outputs.alt_id }}
         run: |
-          $h = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
-          $api = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID"
-          $vorhanden = @(Invoke-RestMethod -Uri "$api/assets?per_page=100" -Headers $h)
-          foreach ($f in Get-ChildItem out/release) {
-            # bei einem wiederholten Lauf alte Datei gleichen Namens ersetzen
-            $alt = $vorhanden | Where-Object { $_.name -eq $f.Name }
-            if ($alt) { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases/assets/$($alt.id)" -Headers $h | Out-Null }
-            $url = "https://uploads.github.com/repos/$env:GITHUB_REPOSITORY/releases/$env:RELEASE_ID/assets?name=$([uri]::EscapeDataString($f.Name))"
-            $r = Invoke-RestMethod -Method Post -Uri $url -Headers $h -ContentType 'application/octet-stream' -InFile $f.FullName
-            "hochgeladen: $($r.name) ($($r.size) Bytes)"
+          function Send-Assets([string]$Repo, [string]$Id, [string]$Token) {
+            $h = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+            $api = "https://api.github.com/repos/$Repo/releases/$Id"
+            $vorhanden = @(Invoke-RestMethod -Uri "$api/assets?per_page=100" -Headers $h)
+            foreach ($f in Get-ChildItem out/release) {
+              # bei einem wiederholten Lauf alte Datei gleichen Namens ersetzen
+              $alt = $vorhanden | Where-Object { $_.name -eq $f.Name }
+              if ($alt) { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$Repo/releases/assets/$($alt.id)" -Headers $h | Out-Null }
+              $url = "https://uploads.github.com/repos/$Repo/releases/$Id/assets?name=$([uri]::EscapeDataString($f.Name))"
+              $r = Invoke-RestMethod -Method Post -Uri $url -Headers $h -ContentType 'application/octet-stream' -InFile $f.FullName
+              "$Repo – hochgeladen: $($r.name) ($($r.size) Bytes)"
+            }
           }
+          if (-not $env:RELEASE_ID) { throw 'Release-Entwurf in leitdim-releases fehlt' }
+          Send-Assets $env:RELEASES_REPO $env:RELEASE_ID $env:RELEASES_TOKEN
+          if ($env:ALT_ID) { Send-Assets $env:GITHUB_REPOSITORY $env:ALT_ID $env:HIER_TOKEN }
 
   release:
     name: Release veröffentlichen
@@ -230,21 +340,39 @@ jobs:
     if: needs.tests.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: write
     concurrency:
       group: release-${{ github.ref }}
       cancel-in-progress: false
     steps:
       - name: Vollständigkeit prüfen und veröffentlichen
         env:
-          GH_TOKEN: ${{ github.token }}
+          RELEASES_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          HIER_TOKEN: ${{ github.token }}
           V: ${{ needs.tests.outputs.version }}
           ID: ${{ needs.tests.outputs.release_id }}
+          ALT_ID: ${{ needs.tests.outputs.alt_id }}
         run: |
-          NAMES=$(gh api "repos/$GITHUB_REPOSITORY/releases/$ID/assets?per_page=100" --jq '.[].name' | sort)
-          echo "$NAMES"
-          for a in arm64 x64; do
-            for n in "LeitDim-$V-$a-Ordner.zip" "LeitDim-$V-portable-$a.exe" "LeitDim-Lizenzen-$V-portable-$a.exe"; do
-              grep -qx "$n" <<< "$NAMES" || { echo "::error::Datei fehlt im Release: $n"; exit 1; }
+          set -euo pipefail
+          check() { # repo id token
+            local names
+            names=$(GH_TOKEN="$3" gh api "repos/$1/releases/$2/assets?per_page=100" --jq '.[] | select(.state == "uploaded") | .name' | sort)
+            echo "$1:"; echo "$names"
+            for a in arm64 x64; do
+              for n in "LeitDim-$V-$a-Ordner.zip" "LeitDim-$V-portable-$a.exe" "LeitDim-Lizenzen-$V-portable-$a.exe"; do
+                grep -qx "$n" <<< "$names" || { echo "::error::Datei fehlt im Release ($1): $n"; exit 1; }
+              done
             done
-          done
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ID" -F draft=false -f make_latest=true --jq '"veröffentlicht: \(.html_url)"'
+          }
+          check "$RELEASES_REPO" "$ID" "$RELEASES_TOKEN"
+          [[ -z "$ALT_ID" ]] || check "$GITHUB_REPOSITORY" "$ALT_ID" "$HIER_TOKEN"
+          # zuerst der neue Ort (LeitDim ab 1.2.2), dann der alte (bis 1.2.1)
+          GH_TOKEN="$RELEASES_TOKEN" gh api -X PATCH "repos/$RELEASES_REPO/releases/$ID" -F draft=false -f make_latest=true --jq '"veröffentlicht: \(.html_url)"'
+          if [[ -n "$ALT_ID" ]]; then
+            if [[ "$(GH_TOKEN="$HIER_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/$ALT_ID" --jq .draft)" == "true" ]]; then
+              GH_TOKEN="$HIER_TOKEN" gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$ALT_ID" -F draft=false -f make_latest=true --jq '"auch hier veröffentlicht: \(.html_url)"'
+            else
+              echo "Release hier war schon veröffentlicht – Dateien sind jetzt angehängt."
+            fi
+          fi

@@ -19,6 +19,7 @@
   let justSwitched = true;
   let lic = { state: 'test' };
   let upd = { state: 'idle' };
+  const DOWNLOAD_PAGE = 'https://github.com/2014patrick/leitdim-releases/releases/latest';
   const MAX_TEST = 3;
   const isTest = () => lic.state !== 'licensed';
   // Haftungshinweis (PDF-Bericht und Info-Fenster)
@@ -797,10 +798,40 @@
     }
     const u = $('#sbUpd');
     if (u) {
-      const m = { checking: 'Suche Updates …', downloading: `Update ${upd.latest || ''} wird geladen …`, ready: `Update ${upd.latest} bereit – wird beim Schliessen installiert`, current: 'Aktuell', error: '' };
+      const m = {
+        checking: 'Suche Updates …',
+        downloading: `Update ${upd.latest || ''} wird geladen …${Number.isFinite(upd.progress) ? ' ' + upd.progress + ' %' : ''}`,
+        preparing: `Update ${upd.latest || ''} wird vorbereitet …`,
+        ready: `Update ${upd.latest} bereit – wird beim Schliessen installiert`,
+        manual: `Update ${upd.latest || ''} – bitte von Hand installieren`,
+        current: 'Aktuell',
+        error: '',
+      };
       u.textContent = m[upd.state] || '';
-      u.className = upd.state === 'ready' ? 'upd ready' : 'upd';
+      u.className = upd.state === 'ready' ? 'upd ready' : upd.state === 'manual' ? 'upd manual' : 'upd';
+      u.title = upd.state === 'manual' ? `${upd.error || ''} – Klicken öffnet die Download-Seite` : '';
     }
+    renderUpdateBanner();
+  }
+  // Einmal nach einem Update: Ergebnis melden (bei einem Fehler mit dem Weg zur Download-Seite)
+  function renderUpdateBanner() {
+    const el = $('#updBar');
+    if (!el) return;
+    const r = upd && upd.lastResult;
+    if (!r) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.className = 'updbar ' + (r.ok ? 'ok' : 'warn');
+    el.innerHTML = r.ok
+      ? `${icon('i-check')}<span class="grow">LeitDim ist jetzt auf Version <b>${esc(r.version)}</b>.</span><button class="btn sm" data-upd="close">OK</button>`
+      : `${icon('i-warn')}<span class="grow">Das Update auf Version <b>${esc(r.version)}</b> konnte nicht eingespielt werden${r.error ? `: ${esc(String(r.error).replace(/[.\s]+$/, ''))}` : ''}. Deine Daten sind nicht betroffen. Lade die neue Version von der Download-Seite und ersetze damit die bisherige.</span><button class="btn sm pri" data-upd="page">Zur Download-Seite</button><button class="btn sm" data-upd="close">Schliessen</button>`;
+  }
+  async function onUpdateBar(what) {
+    const r = upd && upd.lastResult;
+    if (what === 'page') { window.open((r && r.downloadPage) || DOWNLOAD_PAGE); return; }
+    if (what === 'manual') { window.open(DOWNLOAD_PAGE); return; }
+    if (native && native.update.dismissResult) { try { upd = await native.update.dismissResult(); } catch (e) { upd = { ...upd, lastResult: null }; } }
+    else upd = { ...upd, lastResult: null };
+    renderStatus();
   }
   function cmdLicense(reason) {
     const p = lic.payload || {};
@@ -928,6 +959,9 @@
 
   /* ---------- Ereignisse ---------- */
   document.addEventListener('click', (e) => {
+    const updEl = e.target.closest('[data-upd]');
+    if (updEl) { onUpdateBar(updEl.dataset.upd); return; }
+    if (e.target.closest('#sbUpd.manual')) { onUpdateBar('manual'); return; }
     const cmdEl = e.target.closest('[data-cmd]');
     if (cmdEl) { runCmd(cmdEl.dataset.cmd); return; }
     const segBtn = e.target.closest('.seg button');

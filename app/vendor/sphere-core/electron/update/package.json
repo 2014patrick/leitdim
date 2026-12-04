@@ -1,0 +1,10 @@
+{
+  "name": "sphere-core-update",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gemeinsamer Update-Kern der Electron-Apps von Sphere Interactive (Einspielen, Helfer, Status, Aufräumen)",
+  "type": "commonjs",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "license": "UNLICENSED"
+}

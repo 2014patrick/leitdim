@@ -7,7 +7,8 @@
   const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const icon = (id) => `<svg><use href="#${id}"/></svg>`;
-  const DL = 'https://github.com/2014patrick/leitdim/releases/latest';
+  const DL = 'https://github.com/2014patrick/leitdim-releases/releases/latest'; // Download-Seite (öffentlich)
+  let upd = { state: 'idle' };
   let view = 'licenses';
   let db = { licenses: [] };
   let st = {};
@@ -63,6 +64,27 @@ Patrick Thommen`;
     $('#sbKey').innerHTML = st.key && st.key.matches ? '🔑 Signaturschlüssel bereit' : '⚠ Signaturschlüssel fehlt';
     $('#sbGit').textContent = st.hasToken ? 'GitHub verbunden (Token gespeichert)' : 'GitHub: kein Token';
   }
+  function renderUpdate() {
+    const u = $('#sbUpd');
+    const m = { downloading: `Update ${upd.latest || ''} wird geladen …${Number.isFinite(upd.progress) ? ' ' + upd.progress + ' %' : ''}`, preparing: `Update ${upd.latest || ''} wird vorbereitet …`, ready: `Update ${upd.latest} wird beim Schliessen installiert`, manual: `Update ${upd.latest || ''} – bitte von Hand installieren` };
+    u.textContent = m[upd.state] || '';
+    u.className = upd.state === 'manual' ? 'manual' : '';
+    u.title = upd.state === 'manual' ? `${upd.error || ''} – Klicken öffnet die Download-Seite` : '';
+    // Einmal nach einem Update: Ergebnis melden
+    const el = $('#updBar');
+    const r = upd.lastResult;
+    if (!r) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    el.className = 'updbar ' + (r.ok ? 'ok' : 'warn');
+    el.innerHTML = r.ok
+      ? `${icon('i-check')}<span class="grow">LeitDim Lizenzen ist jetzt auf Version <b>${esc(r.version)}</b>.</span><button class="btn sm" data-upd="close">OK</button>`
+      : `${icon('i-warn')}<span class="grow">Das Update auf Version <b>${esc(r.version)}</b> konnte nicht eingespielt werden${r.error ? `: ${esc(String(r.error).replace(/[.\s]+$/, ''))}` : ''}. Deine Daten sind nicht betroffen. Lade die neue Version von der Download-Seite und ersetze damit die bisherige.</span><button class="btn sm pri" data-upd="page">Zur Download-Seite</button><button class="btn sm" data-upd="close">Schliessen</button>`;
+  }
+  async function onUpdateBar(what) {
+    if (what === 'page' || what === 'manual') { A.open((upd.lastResult && upd.lastResult.downloadPage) || DL); return; }
+    try { upd = await run(A.updateDismiss()); } catch (e) { upd = { ...upd, lastResult: null }; }
+    renderUpdate();
+  }
 
   /* ---------- Ansichten ---------- */
   function render() {
@@ -103,7 +125,7 @@ Patrick Thommen`;
       <div class="actions" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line-2)">${l.status === 'gesperrt' ? `<button class="btn sm" data-act="unban">${icon('i-unlock')}Entsperren</button>` : `<button class="btn sm danger" data-act="ban">${icon('i-lock')}Sperren</button>`}<span style="flex:1"></span><button class="btn sm" data-act="del" title="Nur aus der lokalen Liste entfernen">Aus Liste entfernen</button></div></div>`;
   }
   function vBan() {
-    return `<div class="panel"><div class="ph"><h2>Sperrliste auf GitHub</h2><button class="btn sm" data-cmd="ban-refresh">Aktualisieren</button></div><div class="pb"><p style="color:var(--muted);margin-top:0">LeitDim prüft beim Start und alle 6 Stunden diese Liste (<span class="mono">lizenzen/gesperrt.json</span> im Repo). Gesperrte Lizenzen fallen in den Testmodus zurück. In der Liste stehen nur IDs, keine Namen.</p><div id="banBody"><div class="empty2">Wird geladen …</div></div></div></div>`;
+    return `<div class="panel"><div class="ph"><h2>Sperrliste auf GitHub</h2><button class="btn sm" data-cmd="ban-refresh">Aktualisieren</button></div><div class="pb"><p style="color:var(--muted);margin-top:0">LeitDim prüft beim Start und alle 6 Stunden diese Liste (<span class="mono">lizenzen/gesperrt.json</span> im öffentlichen Repo <span class="mono">${esc(st.repo || '')}</span>). Gesperrte Lizenzen fallen in den Testmodus zurück. In der Liste stehen nur IDs, keine Namen.</p><div id="banBody"><div class="empty2">Wird geladen …</div></div></div></div>`;
   }
   async function loadBan() {
     const el = $('#banBody');
@@ -122,7 +144,7 @@ Patrick Thommen`;
   function vReleases() {
     return `<div class="split"><div class="panel"><div class="ph"><h2>Veröffentlichte Versionen</h2><button class="btn sm" data-cmd="rel-refresh">Aktualisieren</button></div><div class="pb" id="relBody"><div class="empty2">Wird geladen …</div></div></div>
       <div class="panel"><div class="ph"><h2>Neue Version veröffentlichen</h2></div><div class="pb">
-        <p style="margin-top:0;line-height:1.5">Erstellt auf GitHub die Version (Tag). Danach baut GitHub LeitDim und die Lizenzverwaltung automatisch in Windows-VMs (x64 und ARM64), testet sie und stellt sie als Release bereit. Alle installierten LeitDim-Programme laden das Update selbst und installieren es beim Schliessen.</p>
+        <p style="margin-top:0;line-height:1.5">Erstellt auf GitHub die Version (Tag im Repo <span class="mono">${esc(st.codeRepo || '')}</span>). Danach baut GitHub LeitDim und die Lizenzverwaltung automatisch in Windows-VMs (x64 und ARM64), testet sie (auch das Update) und veröffentlicht sie in <span class="mono">${esc(st.repo || '')}</span>. Alle installierten LeitDim-Programme laden das Update selbst und installieren es beim Schliessen.</p>
         <div class="form"><label>Version</label><input class="inp" id="relVer" placeholder="1.2.1" /></div>
         <div class="actions" style="justify-content:flex-end;margin-top:12px"><button class="btn pri" data-cmd="publish">${icon('i-rocket')} Veröffentlichen</button></div>
         <h5 style="margin-top:20px">Letzte Build-Läufe</h5><div id="runBody" class="runs"></div></div></div></div>`;
@@ -145,8 +167,8 @@ Patrick Thommen`;
         ${keyOk ? `<p>Fingerabdruck: <span class="mono">${esc(k.fingerprint)}</span> – passt zu LeitDim.</p>` : `<ol><li>«Schlüssel importieren» klicken</li><li>Datei <b>leitdim-signatur-PRIVAT.pem</b> wählen (Ordner «Elektriker › LeitDim Signaturschluessel (PRIVAT)»)</li></ol>`}
         <div class="actions"><button class="btn ${keyOk ? '' : 'pri'}" data-cmd="key-import">Schlüssel importieren …</button>${keyOk ? '<button class="btn" data-cmd="key-backup">Sicherung exportieren …</button>' : ''}</div></div>
       <div class="scard"><h3>${icon('i-shield')} GitHub-Verbindung</h3><span class="state ${st.hasToken ? 'ok' : 'bad'}">${icon(st.hasToken ? 'i-check' : 'i-warn')}${st.hasToken ? 'Token gespeichert' : 'kein Token'}</span>
-        <p>Nötig zum Sperren von Lizenzen und Veröffentlichen von Versionen. Repo: <span class="mono">${esc(st.repo)}</span></p>
-        <ol><li><a class="linkish" data-url="https://github.com/settings/personal-access-tokens/new">Token auf GitHub erstellen ${icon('i-ext')}</a> (Fine-grained)</li><li>Repository access: <b>Only select repositories → leitdim</b></li><li>Permissions: <b>Contents: Read and write</b>, <b>Actions: Read-only</b></li><li>Token kopieren und hier einfügen</li></ol>
+        <p>Nötig zum Sperren von Lizenzen (Sperrliste in <span class="mono">${esc(st.repo)}</span>) und Veröffentlichen von Versionen (Tag in <span class="mono">${esc(st.codeRepo)}</span>).</p>
+        <ol><li><a class="linkish" data-url="https://github.com/settings/personal-access-tokens/new">Token auf GitHub erstellen ${icon('i-ext')}</a> (Fine-grained)</li><li>Repository access: <b>Only select repositories → leitdim und leitdim-releases</b></li><li>Permissions: <b>Contents: Read and write</b>, <b>Actions: Read-only</b></li><li>Token kopieren und hier einfügen</li></ol>
         <div class="form" style="grid-template-columns:1fr"><input class="inp mono" id="tok" type="password" placeholder="github_pat_…" autocomplete="off" /></div>
         <div class="actions"><button class="btn pri" data-cmd="tok-save">Speichern &amp; testen</button>${st.hasToken ? '<button class="btn" data-cmd="tok-test">Verbindung testen</button><button class="btn danger" data-cmd="tok-del">Token entfernen</button>' : ''}</div><div id="tokMsg" style="margin-top:8px;font-size:12px"></div></div>
       <div class="scard"><h3>${icon('i-file')} Datenablage</h3><span class="state ok">${icon('i-check')}aktiv</span>
@@ -226,7 +248,14 @@ Patrick Thommen`;
     },
     'tok-test': async () => {
       const m = $('#tokMsg'); if (m) m.textContent = 'Teste …';
-      try { const r = await run(A.testGithub(), 'Verbindung zu GitHub testen …'); const ok = r.push; const msg = `${r.name}: ${ok ? 'Schreibzugriff OK' : 'nur Lesezugriff – Token-Rechte prüfen'} · Sperrliste: ${r.banCount}`; if ($('#tokMsg')) { $('#tokMsg').style.color = ok ? 'var(--ok)' : 'var(--bad)'; $('#tokMsg').textContent = msg; } toast(ok ? 'GitHub verbunden' : 'Token ohne Schreibrecht', ok); } catch (e) { if ($('#tokMsg')) { $('#tokMsg').style.color = 'var(--bad)'; $('#tokMsg').textContent = e.message; } }
+      try {
+        const r = await run(A.testGithub(), 'Verbindung zu GitHub testen …');
+        const ok = r.push;
+        const repos = (r.repos || []).map((x) => `${x.name}: ${!x.ok ? 'kein Zugriff (' + x.error + ')' : x.push ? 'Schreibzugriff OK' : 'nur Lesezugriff'}`).join(' · ');
+        const msg = `${repos} · Sperrliste: ${r.banCount}${ok ? '' : ' – Token-Rechte prüfen (beide Repos, Contents: Read and write)'}`;
+        if ($('#tokMsg')) { $('#tokMsg').style.color = ok ? 'var(--ok)' : 'var(--bad)'; $('#tokMsg').textContent = msg; }
+        toast(ok ? 'GitHub verbunden' : 'Token ohne Schreibrecht auf beide Repos', ok);
+      } catch (e) { if ($('#tokMsg')) { $('#tokMsg').style.color = 'var(--bad)'; $('#tokMsg').textContent = e.message; } }
     },
     'tok-del': async () => { await run(A.setToken('')); await reload(); render(); toast('Token entfernt'); },
     datadir: async () => { try { const d = await run(A.chooseDataDir()); if (d) { await reload(); render(); toast('Datenordner geändert'); } } catch (e) { toast(e.message, false); } },
@@ -234,6 +263,8 @@ Patrick Thommen`;
 
   /* ---------- Ereignisse ---------- */
   document.addEventListener('click', async (e) => {
+    const ud = e.target.closest('[data-upd]'); if (ud) { onUpdateBar(ud.dataset.upd); return; }
+    if (e.target.closest('#sbUpd.manual')) { onUpdateBar('manual'); return; }
     const v = e.target.closest('[data-view]'); if (v) { view = v.dataset.view; render(); return; }
     const c = e.target.closest('[data-cmd]'); if (c && CMD[c.dataset.cmd]) { CMD[c.dataset.cmd](); return; }
     const a = e.target.closest('[data-act]'); if (a) { act(a.dataset.act); return; }
@@ -244,7 +275,7 @@ Patrick Thommen`;
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); newLicense(); } });
   A.onMenu((c) => CMD[c] && CMD[c]());
-  A.onUpdate((s) => { $('#sbUpd').textContent = s.state === 'ready' ? `Update ${s.latest} wird beim Schliessen installiert` : s.state === 'downloading' ? `Update ${s.latest} wird geladen …` : ''; });
+  A.onUpdate((s) => { upd = s; renderUpdate(); });
 
   /* ---------- Start ---------- */
   (async function init() {
@@ -255,6 +286,8 @@ Patrick Thommen`;
     document.body.classList.add('enter');
     setTimeout(() => document.body.classList.remove('enter'), 900);
     try { await reload(); } catch (e) { toast(e.message, false); }
+    try { upd = await run(A.updateGet()); } catch (e) { /* ohne Update-Zustand weiter */ }
+    renderUpdate();
     if (!(st.key && st.key.matches)) view = 'setup';
     render();
   })();

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('ldNative', {
   update: {
     get: () => ipcRenderer.invoke('update:get'),
     check: () => ipcRenderer.invoke('update:check'),
+    dismissResult: () => ipcRenderer.invoke('update:dismissResult'),
     onChange: (cb) => ipcRenderer.on('update', (e, s) => cb(s)),
   },
 });
