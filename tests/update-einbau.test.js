@@ -114,3 +114,48 @@ test('README für leitdim-releases: Download, Sperrliste, nur öffentliche Angab
     assert.doesNotMatch(read(f), /RELEASES_TOKEN|secret|vendor|sphere-core|workflow|github\.com\/2014patrick\/leitdim(?!-releases)/i, f);
   }
 });
+
+test('Microsoft Store (ab 1.3.0): AppX-Ziel, Manifest aus dem Kern, kein eigener Updater im Store', () => {
+  const cfg = require(path.join(ROOT, 'app', 'electron-builder.cjs'));
+  assert.equal(cfg.appx.customManifestPath, 'appx-manifest.xml');
+  assert.equal(cfg.appx.identityName, 'SphereInteractive.LeitDim');
+  assert.equal(cfg.appx.publisher, 'CN=99284301-38C6-45B5-9F9A-A3E4F61ED54B');
+  assert.deepEqual(cfg.appx.languages, ['de-CH', 'de-DE', 'en-US']);
+  for (const f of ['daten.cjs', 'pfade.cjs', 'fs.cjs']) assert.ok(cfg.files.includes(`vendor/sphere-core/electron/suite/${f}`), f);
+  const m = read('app/build/appx-manifest.xml');
+  assert.match(m, /Erzeugt von sphere-core scripts\/store-manifest\.mjs \(leitdim\)/);
+  assert.match(m, /Alias="sphere-leitdim\.exe"/);
+  assert.match(m, /<rescap:Capability Name="runFullTrust" \/>/);
+  for (const b of ['StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png', 'Wide310x150Logo.png']) assert.ok(fs.existsSync(path.join(ROOT, 'app/build/appx', b)), b);
+  const src = read('app/main.js');
+  assert.match(src, /detectMode\(\{ isPackaged: app\.isPackaged, ordner: true \}\)\.kind === 'store'/);
+  assert.match(src, /if \(!SMOKE && !IM_STORE\) \{\s*updater = createUpdater/);
+  assert.match(src, /update:get', \(\) => \(IM_STORE \? \{ state: 'store' \}/);
+  const wf = read('.github/workflows/build.yml');
+  assert.match(wf, /electron-builder --win appx --\$\{\{ matrix\.arch \}\}/);
+  assert.match(wf, /Send-Assets \$env:GITHUB_REPOSITORY \$env:ALT_ID \$env:HIER_TOKEN 'out\/store'/);
+  assert.doesNotMatch(wf, /Send-Assets \$env:RELEASES_REPO[^\n]*out\/store/, 'Store-Paket nie nach leitdim-releases');
+});
+
+test('Eigene Daten (ab 1.3.0): Lizenz und Sperrliste im Benutzerordner, einmal geprüft umgezogen', async () => {
+  const src = read('app/main.js');
+  assert.match(src, /datenOrdnerBereitstellen\(\{ name: 'LeitDim', von: app\.getPath\('userData'\), eintraege: DATEN_EINTRAEGE \}\)/);
+  assert.match(src, /const DATEN_EINTRAEGE = \['lizenz\.json', 'sperrliste\.json'\];/);
+  assert.match(src, /const licFile = \(\) => datenDatei\('lizenz\.json'\);/);
+  assert.match(src, /const banFile = \(\) => datenDatei\('sperrliste\.json'\);/);
+  assert.doesNotMatch(src, /getPath\('userData'\), 'lizenz\.json'/);
+  // echter Umzug mit der Kopie des Kerns (wie beim ersten Start von 1.3.0)
+  const os = require('os');
+  const { datenOrdnerBereitstellen } = require(path.join(ROOT, 'app/vendor/sphere-core/electron/suite/daten.cjs'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ld-daten-'));
+  const alt = path.join(home, 'AppData', 'Roaming', 'LeitDim');
+  fs.mkdirSync(alt, { recursive: true });
+  fs.writeFileSync(path.join(alt, 'lizenz.json'), '{"key":"abc"}');
+  fs.writeFileSync(path.join(alt, 'leitdim.log'), 'bleibt');
+  const r = await datenOrdnerBereitstellen({ name: 'LeitDim', von: alt, eintraege: ['lizenz.json', 'sperrliste.json'], o: { plattform: 'linux', home, env: {} } });
+  assert.equal(r.status, 'umgezogen');
+  assert.equal(r.ordner, path.join(home, '.sphere-interactive', 'LeitDim'));
+  assert.equal(fs.readFileSync(path.join(r.ordner, 'lizenz.json'), 'utf8'), '{"key":"abc"}');
+  assert.ok(!fs.existsSync(path.join(r.ordner, 'leitdim.log')));
+  assert.equal(fs.readFileSync(path.join(alt, 'lizenz.json'), 'utf8'), '{"key":"abc"}', 'alter Ort bleibt');
+});

@@ -249,6 +249,8 @@ jobs:
           $s = Get-Content "$out/smoke.json" | ConvertFrom-Json
           if (-not $s.ok) { throw 'Smoke-Test meldet Fehler' }
           if ($s.updateMode -ne 'ordner') { throw "Update-Art «$($s.updateMode)» statt «ordner»" }
+          $soll = Join-Path $env:USERPROFILE '.sphere-interactive\LeitDim'
+          if (-not $s.daten.neu -or $s.daten.ordner -ne $soll) { throw "Datenordner: $($s.daten.ordner) ($($s.daten.status))" }
 
       - name: Test in der VM – Portable-Version
         shell: pwsh
@@ -282,6 +284,67 @@ jobs:
           $s = Get-Content "$out/lizenzen-smoke.json" | ConvertFrom-Json
           if (-not $s.ok) { throw 'Smoke-Test (Lizenzverwaltung) meldet Fehler' }
           if ($s.updateMode -ne 'portable') { throw "Update-Art «$($s.updateMode)» statt «portable»" }
+
+      # Microsoft Store (ab 1.3.0, docs/store.md im gemeinsamen Kern): unsignierte AppX bauen (Microsoft signiert bei der
+      # Einreichung), hier mit einem Test-Zertifikat installieren, über den Alias starten und prüfen, dann entfernen.
+      - name: Store-Paket bauen (AppX, unsigniert)
+        working-directory: app
+        run: npx --no-install electron-builder --win appx --${{ matrix.arch }} --publish never
+
+      - name: Test in der VM – Store-Paket (installieren, Smoke-Test über den Alias, Datenordner, entfernen)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $a = '${{ matrix.arch }}'
+          $appx = Get-Item "app/dist/LeitDim-Store-$a.appx"
+          if ($appx.Length -lt 50MB) { throw "Store-Paket fehlt oder ist zu klein ($($appx.Length) Bytes)" }
+          "Store-Paket: $([math]::Round($appx.Length / 1MB, 1)) MB"
+          $pub = 'CN=99284301-38C6-45B5-9F9A-A3E4F61ED54B'
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $pub -KeyUsage DigitalSignature -FriendlyName 'Sphere Store-Test' -CertStoreLocation 'Cert:\CurrentUser\My' -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+          $plain = [guid]::NewGuid().ToString('N')
+          $pw = ConvertTo-SecureString -String $plain -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath "$env:RUNNER_TEMP\store-test.pfx" -Password $pw | Out-Null
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\store-test.cer" | Out-Null
+          Import-Certificate -FilePath "$env:RUNNER_TEMP\store-test.cer" -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw 'signtool fehlt' }
+          $test = "$env:RUNNER_TEMP\leitdim-store-test.appx"
+          Copy-Item $appx.FullName $test
+          & $signtool.FullName sign /fd SHA256 /f "$env:RUNNER_TEMP\store-test.pfx" /p $plain $test
+          if ($LASTEXITCODE -ne 0) { throw 'Test-Signatur fehlgeschlagen' }
+          Add-AppxPackage -Path $test
+          $pkg = Get-AppxPackage -Name 'SphereInteractive.LeitDim'
+          if (-not $pkg) { throw 'Store-Paket nicht installiert' }
+          "Installiert: $($pkg.PackageFullName)"
+          $manifest = Get-AppxPackageManifest $pkg
+          if ($manifest.Package.Identity.Version -ne "$env:VERSION.0") { throw "Version im Paket: $($manifest.Package.Identity.Version)" }
+          $alias = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\sphere-leitdim.exe'
+          for ($i = 0; $i -lt 20 -and -not (Test-Path $alias); $i++) { Start-Sleep -Seconds 1 }
+          if (-not (Test-Path $alias)) { throw 'Alias sphere-leitdim.exe fehlt' }
+          $out = Join-Path $PWD 'out/smoke/store'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $p = Start-Process -FilePath $alias -ArgumentList @("--smoke-test=`"$out`"") -PassThru
+          for ($i = 0; $i -lt 150 -and -not (Test-Path "$out/smoke.json"); $i++) { Start-Sleep -Seconds 1 }
+          Start-Sleep -Seconds 2
+          if (-not (Test-Path "$out/smoke.json")) { throw 'smoke.json fehlt – Store-Paket ist nicht sauber gestartet' }
+          Get-Content "$out/smoke.json"
+          $s = Get-Content "$out/smoke.json" -Raw | ConvertFrom-Json
+          if (-not $s.ok) { throw 'Smoke-Test (Store) meldet Fehler' }
+          if ($s.kind -ne 'store' -or -not $s.store) { throw "Installationsart «$($s.kind)» statt «store»" }
+          if ($s.updater) { throw 'Store-Paket darf keinen eigenen Updater starten' }
+          $soll = Join-Path $env:USERPROFILE '.sphere-interactive\LeitDim'
+          if (-not $s.daten.neu -or $s.daten.ordner -ne $soll) { throw "Datenordner: $($s.daten.ordner) ($($s.daten.status))" }
+          if (-not (Test-Path (Join-Path $soll '.sphere-daten.json'))) { throw 'Marke im Datenordner fehlt' }
+          Get-Process | Where-Object { $_.Path -like '*WindowsApps*LeitDim*' } | Stop-Process -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 2
+          Remove-AppxPackage -Package $pkg.PackageFullName
+          Start-Sleep -Seconds 2
+          if (Get-AppxPackage -Name 'SphereInteractive.LeitDim') { throw 'Store-Paket nicht entfernt' }
+          if (-not (Test-Path (Join-Path $soll '.sphere-daten.json'))) { throw 'Datenordner nach dem Entfernen weg – darf nicht sein' }
+          Remove-Item "$env:RUNNER_TEMP\store-test.pfx", "$env:RUNNER_TEMP\store-test.cer", $test -Force
+          New-Item -ItemType Directory -Force out/store | Out-Null
+          Copy-Item $appx.FullName out/store/
 
       # Das Update aus der echten App heraus einspielen (Helfer, Tausch, Neustart) – LeitDim bis 1.2.1 hatte nur
       # einen PowerShell-Weg, der nie lief. Skript aus dem gemeinsamen Kern (vendor/sphere-core/ci).
@@ -317,11 +380,11 @@ jobs:
           RELEASE_ID: ${{ needs.tests.outputs.release_id }}
           ALT_ID: ${{ needs.tests.outputs.alt_id }}
         run: |
-          function Send-Assets([string]$Repo, [string]$Id, [string]$Token) {
+          function Send-Assets([string]$Repo, [string]$Id, [string]$Token, [string]$Ordner) {
             $h = @{ Authorization = "Bearer $Token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
             $api = "https://api.github.com/repos/$Repo/releases/$Id"
             $vorhanden = @(Invoke-RestMethod -Uri "$api/assets?per_page=100" -Headers $h)
-            foreach ($f in Get-ChildItem out/release) {
+            foreach ($f in Get-ChildItem $Ordner) {
               # bei einem wiederholten Lauf alte Datei gleichen Namens ersetzen
               $alt = $vorhanden | Where-Object { $_.name -eq $f.Name }
               if ($alt) { Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$Repo/releases/assets/$($alt.id)" -Headers $h | Out-Null }
@@ -331,8 +394,12 @@ jobs:
             }
           }
           if (-not $env:RELEASE_ID) { throw 'Release-Entwurf in leitdim-releases fehlt' }
-          Send-Assets $env:RELEASES_REPO $env:RELEASE_ID $env:RELEASES_TOKEN
-          if ($env:ALT_ID) { Send-Assets $env:GITHUB_REPOSITORY $env:ALT_ID $env:HIER_TOKEN }
+          Send-Assets $env:RELEASES_REPO $env:RELEASE_ID $env:RELEASES_TOKEN 'out/release'
+          if ($env:ALT_ID) {
+            Send-Assets $env:GITHUB_REPOSITORY $env:ALT_ID $env:HIER_TOKEN 'out/release'
+            # Store-Paket (für die Einreichung im Microsoft Store) nur hier, nie in leitdim-releases
+            Send-Assets $env:GITHUB_REPOSITORY $env:ALT_ID $env:HIER_TOKEN 'out/store'
+          }
 
   release:
     name: Release veröffentlichen
@@ -366,7 +433,15 @@ jobs:
             done
           }
           check "$RELEASES_REPO" "$ID" "$RELEASES_TOKEN"
-          [[ -z "$ALT_ID" ]] || check "$GITHUB_REPOSITORY" "$ALT_ID" "$HIER_TOKEN"
+          if [[ -n "$ALT_ID" ]]; then
+            check "$GITHUB_REPOSITORY" "$ALT_ID" "$HIER_TOKEN"
+            for a in arm64 x64; do
+              GH_TOKEN="$HIER_TOKEN" gh api "repos/$GITHUB_REPOSITORY/releases/$ALT_ID/assets?per_page=100" --jq '.[] | select(.state == "uploaded") | .name' | grep -qx "LeitDim-Store-$a.appx" || { echo "::error::Store-Paket fehlt im Release hier: LeitDim-Store-$a.appx"; exit 1; }
+            done
+            if GH_TOKEN="$RELEASES_TOKEN" gh api "repos/$RELEASES_REPO/releases/$ID/assets?per_page=100" --jq '.[].name' | grep -q 'Store'; then
+              echo "::error::Store-Paket darf nicht in $RELEASES_REPO liegen"; exit 1
+            fi
+          fi
           # zuerst der neue Ort (LeitDim ab 1.2.2), dann der alte (bis 1.2.1)
           GH_TOKEN="$RELEASES_TOKEN" gh api -X PATCH "repos/$RELEASES_REPO/releases/$ID" -F draft=false -f make_latest=true --jq '"veröffentlicht: \(.html_url)"'
           if [[ -n "$ALT_ID" ]]; then

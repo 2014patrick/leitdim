@@ -13,6 +13,10 @@ const UPDATE_HELPER = upd.runHelperModeIfRequested(app, { appId: 'leitdim' });
 
 const Lizenz = require('./lizenz');
 const { createUpdater } = require('./updater');
+const { datenOrdnerBereitstellen } = require('./vendor/sphere-core/electron/suite/daten.cjs');
+
+// Microsoft Store (MSIX): Updates nur über den Store, kein eigener Update-Weg (docs/store.md im gemeinsamen Kern).
+const IM_STORE = !UPDATE_HELPER && upd.detectMode({ isPackaged: app.isPackaged, ordner: true }).kind === 'store';
 
 // Update-Test aus der echten App (nur Build-Server: --sphere-update-test=<datei> zusammen mit SPHERE_UPDATE_TEST_OUT):
 // mit leerem Temp-Datenordner arbeiten, nie mit echten Daten.
@@ -55,9 +59,26 @@ function startupFile() {
 }
 function send(cmd) { if (win && !win.isDestroyed()) win.webContents.send('menu', cmd); }
 
+/* ---------- Eigene Daten (Lizenz, Sperrliste) ---------- */
+// Ab 1.3.0 im Benutzerordner %USERPROFILE%\.sphere-interactive\LeitDim – gleich für GitHub- und Store-Version und beim
+// Deinstallieren der Store-Version nicht weg. Beim ersten Start einmal aus %APPDATA%\LeitDim übernommen (kopiert, Byte für
+// Byte geprüft, alter Ort bleibt). Klappt das nicht, arbeitet LeitDim diese Sitzung am alten Ort weiter.
+// Protokoll und Caches bleiben in %APPDATA%\LeitDim.
+const DATEN_EINTRAEGE = ['lizenz.json', 'sperrliste.json'];
+let datenOrdner = null;
+let datenInfo = { status: 'offen' };
+async function datenBereitstellen() {
+  if (UPDATE_TEST) { datenOrdner = app.getPath('userData'); datenInfo = { status: 'test', ordner: datenOrdner }; return; }
+  const r = await datenOrdnerBereitstellen({ name: 'LeitDim', von: app.getPath('userData'), eintraege: DATEN_EINTRAEGE });
+  datenOrdner = r.ordner;
+  datenInfo = { status: r.status, ordner: r.ordner, neu: r.neu, fehler: r.fehler ? { code: r.fehler.code, meldung: r.fehler.message } : undefined };
+  log(`Daten: ${r.status} – ${r.ordner}${r.fehler ? ` (${r.fehler.code}: ${r.fehler.message})` : ''}`);
+}
+const datenDatei = (n) => path.join(datenOrdner || app.getPath('userData'), n);
+
 /* ---------- Lizenz ---------- */
-const licFile = () => path.join(app.getPath('userData'), 'lizenz.json');
-const banFile = () => path.join(app.getPath('userData'), 'sperrliste.json');
+const licFile = () => datenDatei('lizenz.json');
+const banFile = () => datenDatei('sperrliste.json');
 let licState = { state: 'test' };
 function readJson(f, d) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return d; } }
 function evalLicense() {
@@ -108,7 +129,7 @@ function buildMenu() {
     { label: '&Extras', submenu: [
       { label: 'Rechenparameter…', click: () => send('settings') },
       { label: 'Lizenz…', click: () => send('license') },
-      { label: 'Nach Updates suchen', click: () => updater && updater.check({ manual: true }) },
+      ...(IM_STORE ? [] : [{ label: 'Nach Updates suchen', click: () => updater && updater.check({ manual: true }) }]),
       { type: 'separator' },
       { label: 'Protokoll öffnen', click: () => logFile && shell.openPath(logFile) },
     ] },
@@ -196,7 +217,7 @@ async function runSmoke() {
   const out = SMOKE;
   const done = (ok) => {
     const um = upd.detectMode({ isPackaged: app.isPackaged, ordner: true });
-    const res = { ok, version: app.getVersion(), arch: process.arch, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, updateMode: um.mode, license: licState.state, events: smoke.events, errors: smoke.errors };
+    const res = { ok, version: app.getVersion(), arch: process.arch, platform: process.platform, portable: !!process.env.PORTABLE_EXECUTABLE_FILE, updateMode: um.mode, kind: um.kind, store: IM_STORE, updater: !!updater, daten: datenInfo, license: licState.state, events: smoke.events, errors: smoke.errors };
     try { fs.writeFileSync(path.join(out, 'smoke.json'), JSON.stringify(res, null, 2)); } catch (e) {}
     log('Smoke-Test ' + (ok ? 'OK' : 'FEHLER'));
     app.exit(ok ? 0 : 1);
@@ -298,7 +319,7 @@ function registerIpc() {
     if (r.canceled || !r.filePaths[0]) return null;
     return fs.readFileSync(r.filePaths[0], 'utf8');
   });
-  ipcMain.handle('update:get', () => (updater ? updater.getState() : { state: 'idle' }));
+  ipcMain.handle('update:get', () => (IM_STORE ? { state: 'store' } : updater ? updater.getState() : { state: 'idle' }));
   ipcMain.handle('update:check', () => (updater ? updater.check({ manual: true }) : null));
   ipcMain.handle('update:dismissResult', () => (updater ? updater.dismissResult() : { state: 'idle' }));
   ipcMain.on('setDirty', (e, v) => { dirty = !!v; });
@@ -358,12 +379,19 @@ function startApp() {
     win.show();
     win.focus();
   });
-  app.whenReady().then(() => {
-    log(`--- LeitDim ${app.getVersion()} (${process.arch}, ${process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'Ordner'}) startet – ${process.execPath}`);
+  app.whenReady().then(async () => {
+    log(`--- LeitDim ${app.getVersion()} (${process.arch}, ${IM_STORE ? 'Microsoft Store' : process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'Ordner'}) startet – ${process.execPath}`);
     if (UPDATE_TEST) return runUpdateTest();
     mark('app bereit');
+    await datenBereitstellen();
+    if (datenInfo.fehler && !SMOKE) {
+      // nie blockieren: Hinweis, LeitDim arbeitet am bisherigen Ort weiter
+      setTimeout(() => {
+        dialog.showMessageBox({ type: 'warning', title: 'LeitDim', message: 'Lizenz und Einstellungen konnten nicht in den neuen Ordner übernommen werden.', detail: `${datenInfo.fehler.meldung}\n\nLeitDim arbeitet weiter mit dem bisherigen Ordner:\n${datenOrdner}\n\nBeim nächsten Start wird es nochmals versucht. Es geht nichts verloren.` }).catch(() => {});
+      }, 3000);
+    }
     evalLicense();
-    if (!SMOKE) {
+    if (!SMOKE && !IM_STORE) {
       updater = createUpdater({ prefix: 'LeitDim', appId: 'leitdim', folderAsset: true, log, onState: (s) => { if (win && !win.isDestroyed()) win.webContents.send('update', s); } });
       updater.startup(); // Ergebnis des letzten Updates (Meldung in der Oberfläche), danach aufräumen
     }
@@ -371,8 +399,8 @@ function startApp() {
     createSplash();
     createWindow();
     if (!SMOKE) {
-      setTimeout(() => { refreshBanList(); updater.check(); }, 4000);
-      setInterval(() => { refreshBanList(); updater.check(); }, 6 * 3600 * 1000);
+      setTimeout(() => { refreshBanList(); if (updater) updater.check(); }, 4000);
+      setInterval(() => { refreshBanList(); if (updater) updater.check(); }, 6 * 3600 * 1000);
     }
   });
   app.on('window-all-closed', () => app.quit());

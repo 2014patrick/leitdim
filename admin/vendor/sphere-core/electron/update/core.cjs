@@ -45,19 +45,40 @@ function normalizeMode(m) {
   return MODES.includes(m) ? m : null;
 }
 
+/** Liegt dir direkt in einem Temp-Ordner (%TEMP%\<Name>)? So sieht der feste Entpack-Ordner der portablen Hülle aus. */
+function inTempRoot(dir, env, tempDir) {
+  const roots = [tempDir, env && env.TEMP, env && env.TMP].filter((r) => typeof r === 'string' && path.isAbsolute(r));
+  return roots.some((r) => sameDir(path.dirname(dir), r));
+}
+
 /**
- * Welche Variante läuft? portable (PORTABLE_EXECUTABLE_FILE), installer (Deinstaller neben der EXE),
+ * Welche Variante läuft? portable (aus der eigenen portablen Hülle), installer (Deinstaller neben der EXE),
  * ordner (entpackte Ordner-Version, nur wenn die App sie anbietet) – sonst keine automatischen Updates.
+ *
+ * «portabel» nur, wenn DIESE Instanz aus dem Entpack-Ordner läuft, den ihre portable Hülle bei jedem Start anlegt
+ * (%TEMP%\nsXXXX.tmp\app\, electron-builder portable.unpackDirName: true) UND die Hülle PORTABLE_EXECUTABLE_FILE
+ * gesetzt hat. Sonst ist die Variable geerbt: Eine portable App hat diese App gestartet – direkt, über ein Setup oder
+ * über den Browser. Ihr Pfad gehört zur ANDEREN App; ein Update würde deren EXE ersetzen. Dann zählt die eigene
+ * Installation (Deinstaller bzw. Ordner-Version), und das Ergebnis trägt «inherited: true».
+ * Eine portable Hülle ohne eigene Angabe oder mit festem Entpack-Ordner (%TEMP%\<Name>, unpackDirName fehlt) bekommt
+ * keine automatischen Updates (kind 'portable', mode null) – ein Ordner in %TEMP% ist nie eine «Ordner-Version».
  */
-function detectMode({ isPackaged, execPath = process.execPath, env = process.env, uninstaller = null, ordner = false, exists = fs.existsSync } = {}) {
+function detectMode({ isPackaged, execPath = process.execPath, env = process.env, uninstaller = null, ordner = false, exists = fs.existsSync, tempDir = os.tmpdir(), windowsStore = process.windowsStore } = {}) {
   const exeName = path.basename(execPath);
   if (!isPackaged) return { mode: null, kind: 'dev', target: null, exeName, dir: null };
-  const portable = env.PORTABLE_EXECUTABLE_FILE;
-  if (portable && path.isAbsolute(portable)) return { mode: 'portable', kind: 'portable', target: portable, exeName: path.basename(portable), dir: path.dirname(portable) };
   const dir = path.dirname(execPath);
-  if (uninstaller && exists(path.join(dir, uninstaller))) return { mode: 'installer', kind: 'installed', target: execPath, exeName, dir };
-  if (ordner) return { mode: 'ordner', kind: 'ordner', target: dir, exeName, dir };
-  return { mode: null, kind: 'unpacked', target: null, exeName, dir };
+  // Microsoft Store (MSIX): Updates kommen nur über den Store – kein eigener Update-Weg (mode null), das Paket ist
+  // schreibgeschützt. Vor allem anderen: eine geerbte PORTABLE_EXECUTABLE_FILE ändert daran nichts.
+  if (windowsStore === true) return { mode: null, kind: 'store', target: null, exeName, dir };
+  const raw = env ? env.PORTABLE_EXECUTABLE_FILE : undefined;
+  const portable = typeof raw === 'string' && path.isAbsolute(raw) && /\.exe$/i.test(raw) ? raw : null;
+  const launchDir = isNsisLaunchDir(dir);
+  if (portable && launchDir) return { mode: 'portable', kind: 'portable', target: portable, exeName: path.basename(portable), dir: path.dirname(portable) };
+  const extra = portable ? { inherited: true } : {};
+  if (uninstaller && exists(path.join(dir, uninstaller))) return { mode: 'installer', kind: 'installed', target: execPath, exeName, dir, ...extra };
+  if (launchDir || (portable && inTempRoot(dir, env, tempDir))) return { mode: null, kind: 'portable', target: null, exeName, dir, ...extra };
+  if (ordner) return { mode: 'ordner', kind: 'ordner', target: dir, exeName, dir, ...extra };
+  return { mode: null, kind: 'unpacked', target: null, exeName, dir, ...extra };
 }
 
 async function canWrite(dir) {
