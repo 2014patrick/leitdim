@@ -30,7 +30,7 @@ module.exports = {
   // Microsoft Store (sphere-core docs/store.md): `npm run dist:store` baut unsignierte .appx – Microsoft signiert sie bei
   // der Einreichung. Manifest aus dem Katalog des Kerns (scripts/store-manifest.mjs → build/appx-manifest.xml, Alias
   // sphere-leitdim.exe), Bilder aus build/icon.png (scripts/store-bilder.py → build/appx/).
-  // Identität: Publisher des Partner-Center-Kontos «Sphere Interactive»; identityName gilt, sobald «LeitDim» reserviert ist.
+  // Identität: Publisher des Partner-Center-Kontos «Sphere Interactive»; Name «LeitDim» reserviert (11.12.2026, Store-ID 9N5Q9WZPSG5P); identityName wie im Partner Center.
   appx: {
     artifactName: 'LeitDim-Store-${arch}.${ext}',
     customManifestPath: 'appx-manifest.xml',
