@@ -31,7 +31,7 @@ const {
   sameDir,
   writeJsonAtomic,
 } = require('./util.cjs');
-const { readStatus, writeStatus, evaluateStatus } = require('./status.cjs');
+const { readStatus, writeStatus, evaluateStatus, installRunning, exeLocked } = require('./status.cjs');
 const { defaultHelperFlag, validateRelaunchArgs, validateJob, isNsisLaunchDir, isSafeCleanupDir, isSimpleName } = require('./job.cjs');
 const { extractZip } = require('./zip.cjs');
 const { hashTree } = require('./tree.cjs');
@@ -139,6 +139,8 @@ function createUpdateCore(cfg = {}) {
   const pid = Number.isInteger(cfg.pid) ? cfg.pid : process.pid;
   const ppid = Number.isInteger(cfg.ppid) ? cfg.ppid : process.ppid;
   const launch = cfg.launch || launchDetached;
+  // Läuft die Setup-Datei noch? (Windows: gesperrt). Unter Linux/Tests einstellbar.
+  const isLocked = cfg.isLocked || ((file) => platform === 'win32' && exeLocked(file));
   const log = cfg.log || console;
   const now = cfg.now || Date.now;
   const keepBackup = cfg.keepBackup !== false;
@@ -282,7 +284,7 @@ function createUpdateCore(cfg = {}) {
           await dropPending();
           return { started: false, mode: job.mode, error: 'Die heruntergeladene Datei fehlt' };
         }
-        writeStatus(statusFile, { ...base, state: 'started' });
+        writeStatus(statusFile, { ...base, state: 'started', file: job.file });
         try {
           await launch(job.file, ['--updated', '/S', ...(relaunch ? ['--force-run'] : [])]);
         } catch (e) {
@@ -378,10 +380,24 @@ function createUpdateCore(cfg = {}) {
   }
 
   /** Beim Start: Ergebnis des letzten Updates einmal auswerten (Daten, die Texte macht die App), dann vergessen. */
+  /**
+   * Beim Start, VOR dem ersten Fenster: Installiert das beim letzten Beenden gestartete Setup gerade noch?
+   * Dann { version, from } – die App sagt «wird gerade aktualisiert» und beendet sich, statt einen Fehler zu melden
+   * (das Setup würde sie sonst gleich beenden). Sonst null. Ändert nichts an der Status-Datei.
+   */
+  function installInProgress() {
+    if (!statusFile) return null;
+    const st = readStatus(statusFile);
+    if (!installRunning(st, currentVersion, now(), isLocked)) return null;
+    return { version: st.to, from: st.from || null };
+  }
+
   function evaluateLastUpdate() {
     if (!statusFile) return null;
     const st = readStatus(statusFile);
     if (!st) return null;
+    // Setup läuft noch: nichts melden und die Status-Datei behalten – die neue Version meldet danach den Erfolg.
+    if (installRunning(st, currentVersion, now(), isLocked)) return null;
     const res = evaluateStatus(st, currentVersion, now());
     try {
       fs.rmSync(statusFile, { force: true });
@@ -473,6 +489,7 @@ function createUpdateCore(cfg = {}) {
     clearPending: dropPending,
     startInstall,
     evaluateLastUpdate,
+    installInProgress,
     cleanupDownloads,
     paths: () => ({ statusFile, logFile, tempDir, stagingRoot, helperFlag }),
   };

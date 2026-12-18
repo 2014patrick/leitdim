@@ -214,6 +214,26 @@
               <div class="hint" id="ikHint">–</div>
             </div>
           </div>
+
+          <div class="card">
+            <h4><span class="no">8</span>Funktionserhalt im Brandfall</h4>
+            <div class="fgrid">
+              <label>E30 / E60 / E90<small>optional</small></label><div class="field"><label class="chk"><input type="checkbox" data-path="fe.aktiv" id="feAktiv" /> Mindestquerschnitte anzeigen</label></div>
+              <label data-show="feOn">Länge im grössten Brandabschnitt<small>heisse Zone</small></label><div class="field" data-show="feOn"><input type="number" step="any" min="0" data-path="fe.laenge" placeholder="ganze Länge" /><span class="unit">m</span></div>
+              <label data-show="feOn">ΔU zulässig im Brandfall<small>inkl. Vorbelastung</small></label><div class="field" data-show="feOn"><input type="number" step="0.1" min="0.1" data-path="fe.duMax" /><span class="unit">%</span></div>
+              <label data-show="feOn">Anforderung</label><div class="field" data-show="feOn"><select data-path="fe.klasse">
+                <option value="">keine – nur anzeigen</option>
+                <option value="E30">E30 nachweisen</option>
+                <option value="E60">E60 nachweisen</option>
+                <option value="E90">E90 nachweisen</option>
+              </select></div>
+              <label data-show="feOn">Faktoren</label><div class="field" data-show="feOn"><select data-path="fe.faktoren">
+                <option value="worst">Worst Case (wie Dätwyler-Tool)</option>
+                <option value="praxis">praxisnah (Dätwyler-Brandprüfung)</option>
+              </select></div>
+              <div class="hint" id="feHint" data-show="feOn">–</div>
+            </div>
+          </div>
         </div>
       </div>
 

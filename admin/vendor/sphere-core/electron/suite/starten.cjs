@@ -86,13 +86,20 @@ async function istErhoeht({ plattform = process.platform, env = process.env, aus
  * Startet ein geprüftes Fensterprogramm losgelöst (überlebt die eigene App). Ergebnis: PID.
  * argumente: nur vom Verbund erzeugte Werte. shell:false – Node setzt die Anführungszeichen selbst.
  */
-function programmStarten(exe, argumente = [], { spawn = childProcess.spawn, env = process.env, plattform = process.platform } = {}) {
+function programmStarten(exe, argumente = [], { spawn = childProcess.spawn, env = process.env, plattform = process.platform, cwd = null } = {}) {
   return new Promise((resolve, reject) => {
     const p = lokalerPfadPruefen(exe, { plattform, endungen: ['.exe'] });
     if (!p.ok) return reject(new Error(`Programmpfad ungültig (${p.grund})`));
     if (KONSOLE.test(path.win32.basename(p.pfad)) || KONSOLE.test(path.posix.basename(p.pfad))) return reject(new Error('Konsolenprogramme werden nie gestartet'));
     if (!Array.isArray(argumente) || argumente.some((a) => typeof a !== 'string' || a.length > 8200 || /[\u0000\r\n]/.test(a))) {
       return reject(new Error('Argumente ungültig'));
+    }
+    // Arbeitsordner: Ordner des Programms – oder ein eigener (Deinstaller: nie im Ordner, den er löscht)
+    let ort = (plattform === 'win32' ? path.win32 : path.posix).dirname(p.pfad);
+    if (cwd !== null) {
+      const c = lokalerPfadPruefen(cwd, { plattform, ordner: true });
+      if (!c.ok) return reject(new Error(`Arbeitsordner ungültig (${c.grund})`));
+      ort = c.pfad;
     }
     let child;
     try {
@@ -102,7 +109,7 @@ function programmStarten(exe, argumente = [], { spawn = childProcess.spawn, env 
         windowsHide: false,
         shell: false,
         windowsVerbatimArguments: false,
-        cwd: (plattform === 'win32' ? path.win32 : path.posix).dirname(p.pfad),
+        cwd: ort,
         env: startUmgebung(env),
       });
     } catch (e) {

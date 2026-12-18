@@ -6,6 +6,7 @@
 const os = require('node:os');
 const fs = require('./fs.cjs');
 const { KATALOG, katalogEintrag, DOWNLOAD_RE } = require('./katalog.cjs');
+const { istStoreLive } = require('./storelive.cjs');
 const {
   appsOrdner: standardAppsOrdner,
   fensterOrdner: standardFensterOrdner,
@@ -107,7 +108,7 @@ function electronBestaetigung({ dialog, fenster = () => null }) {
  * Verbund einer App.
  * @param {object} o
  *   app          eigene Katalog-ID (z. B. 'zenit')
- *   version      eigene Version ('1.5.0')
+ *   version      eigene Version ('1.5.1')
  *   exe          eigene Programmdatei (portabel: PORTABLE_EXECUTABLE_FILE, sonst process.execPath; Store: leer lassen →
  *                Ausführungs-Alias %LOCALAPPDATA%\Microsoft\WindowsApps\sphere-<id>.exe)
  *   art          'installer' | 'portable' | 'ordner' | 'store' | null (Entwicklung) – aus eigeneInstallation(detectMode())
@@ -146,6 +147,8 @@ function createVerbund(o = {}) {
   const aktionen = Array.isArray(o.aktionen) ? o.aktionen.filter((a) => bekannte.includes(a)) : bekannte;
   const bestaetigen = typeof o.bestaetigen === 'function' ? o.bestaetigen : async () => false;
   const oeffneExtern = typeof o.oeffneExtern === 'function' ? o.oeffneExtern : null;
+  // Store-Seite nur für Apps, die im Store öffentlich sind (storelive.cjs) – sonst landete man auf einer leeren Seite
+  const storeLive = typeof o.storeLive === 'function' ? o.storeLive : istStoreLive;
   const deinstallation = typeof o.deinstallation === 'function' ? o.deinstallation : () => deinstallationsEintraege({ plattform, env });
   const erhoehtPruefen = typeof o.istErhoeht === 'function' ? o.istErhoeht : () => istErhoeht({ plattform, env });
   const spawn = o.spawn;
@@ -571,14 +574,14 @@ function createVerbund(o = {}) {
   }
 
   /**
-   * «Installieren»: gibt es die App im Microsoft Store (Produkt-ID im Katalog), öffnet sich ihre Store-Seite – Store-Apps
+   * «Installieren»: gibt es die App im Microsoft Store (Produkt-ID im Katalog und öffentlich laut storelive.cjs), öffnet sich ihre Store-Seite – Store-Apps
    * laufen auch mit Smart App Control. Sonst mit Sphere Office (Office-Installer, geprüfte Downloads), wenn es da ist – es
    * öffnet sich mit der App vorausgewählt (--auswahl=<id>), installiert wird erst nach Klick. Sonst die Download-Seite aus
    * dem Katalog im Browser.
    */
   async function installieren(id) {
     const e = katalogEintrag(typeof id === 'string' ? id : '');
-    const store = storeZiel(e);
+    const store = e && storeLive(e.id) ? storeZiel(e) : null;
     if (store) {
       if (!oeffneExtern) return nein('fehler', 'Der Microsoft Store kann nicht geöffnet werden.');
       try {

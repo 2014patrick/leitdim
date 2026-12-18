@@ -17,7 +17,21 @@
     minSection: { cu: 1.5, al: 16 },
     U0: 230,
     U: 400,
+    feChi: 58, // m/(Ω·mm²) Leitfähigkeit Cu bei 20 °C – Funktionserhalt (wie Dätwyler QB-Tool)
   };
+
+  /* Funktionserhalt im Brandfall (Spannungsfall mit erhöhtem Leiterwiderstand) nach dem
+   * Dätwyler QB-Tool 2024 («Spannungsfall-Berechnung für den Funktionserhalt mit Dätwyler Keram
+   * Kabel E30 – E90»): Faktor F = 1 + Anteil heisse Länge × (F100 − 1), F100 = Faktor bei 100 %
+   * heisser Länge. «worst» = Tabelle «Worst Case» (850 °C E30 / 1000 °C E90 nach DIN 4102-12,
+   * Wiedemann-Franz) – diese Faktoren rechnet das Dätwyler-Tool (0.0371/0.0422/0.0453 je %).
+   * «praxis» = «Praxisnahe Tabelle» aus Dätwylers Brandprüfung (gemessene Leitertemperaturen). */
+  const FE_KLASSEN = ['E30', 'E60', 'E90'];
+  const FE_F100 = {
+    worst: { E30: 4.71, E60: 5.22, E90: 5.53 },
+    praxis: { E30: 2.57, E60: 3.53, E90: 4.34 },
+  };
+  const FE_DU_DEFAULT = 4.5; // % – Vorgabe im Dätwyler-Tool
 
   const METHOD_LABEL = {
     A1: 'A1 – Aderleitungen im Rohr in wärmegedämmter Wand',
@@ -377,6 +391,44 @@
     const k2 = In ? k2Of(d) : null;
     const tOverride = num(inp.tKennlinie);
 
+    // Funktionserhalt im Brandfall (optional, Dätwyler QB-Tool 2024)
+    const feIn = inp.fe || {};
+    const fe = { aktiv: !!feIn.aktiv };
+    if (fe.aktiv) {
+      fe.faktoren = feIn.faktoren === 'praxis' ? 'praxis' : 'worst';
+      fe.klasse = FE_KLASSEN.includes(feIn.klasse) ? feIn.klasse : '';
+      fe.duMax = num(feIn.duMax);
+      if (!(fe.duMax > 0)) {
+        fe.duMax = FE_DU_DEFAULT;
+        info.push(`Funktionserhalt: zulässiger Spannungsfall im Brandfall fehlt – mit ${FE_DU_DEFAULT} % gerechnet.`);
+      }
+      const lh = num(feIn.laenge);
+      fe.ganz = lh === null;
+      fe.Lhot = lh === null ? L : Math.max(0, lh);
+      if (fe.Lhot > L + 1e-9) {
+        warn.push(`Funktionserhalt: Länge im Brandabschnitt (${fmt(fe.Lhot, 0)} m) ist grösser als die Leitungslänge – mit ${fmt(L, 0)} m gerechnet.`);
+        fe.Lhot = L;
+      }
+      fe.p = L > 0 ? fe.Lhot / L : 1;
+      fe.cu = mat === 'cu';
+      fe.chi = num(st.feChi, 58);
+      fe.cosphi = cosphi;
+      fe.I = Idu;
+      fe.duVor = duVor;
+      fe.avail = fe.duMax - duVor; // % für diese Leitung
+      fe.classes = FE_KLASSEN.map((k) => {
+        const F100 = FE_F100[fe.faktoren][k];
+        const F = 1 + fe.p * (F100 - 1);
+        // S = b · I · L · cos φ · F / (χ · ΔU), ΔU in V; pro Leiter bei Parallelschaltung
+        const Smin = fe.avail > 0 ? (bFac * Idu * L * cosphi * F) / (fe.chi * ((fe.avail / 100) * Uref)) / npar : Infinity;
+        return { k, F100, F, Smin, Sstd: Number.isFinite(Smin) && Smin <= D.sections[D.sections.length - 1] ? nextStdSection(Smin) : null };
+      });
+      if (!fe.cu) {
+        info.push('Funktionserhalt: Faktoren gelten für Kupferkabel (Dätwyler) – für Aluminium nicht berechnet.');
+        if (fe.klasse) warn.push(`Funktionserhalt ${fe.klasse} nicht geprüft (nur für Kupfer).`);
+      } else if (!(fe.avail > 0)) warn.push(`Funktionserhalt: Vorbelastung ${fmt(duVor, 2)} % ist schon grösser als der zulässige Spannungsfall im Brandfall (${fmt(fe.duMax, 1)} %).`);
+    }
+
     const rows = [];
     const sections = D.sections;
     for (let i = 0; i < sections.length; i++) {
@@ -410,6 +462,13 @@
       r.duTot = r.du + duVor;
       r.okDu = r.duTot <= duLimit + 1e-9;
       r.Lmax = Idu > 0 ? (((duLimit - duVor) / 100) * Uref) / (bFac * Idu * zEff) : null;
+      // Funktionserhalt: Δu bei 20 °C (χ, cos φ) × Faktor der Klasse + Vorbelastung
+      if (fe.aktiv && fe.cu) {
+        r.du20 = ((bFac * Idu * L * cosphi) / (fe.chi * S * npar) / Uref) * 100;
+        r.feDu = {};
+        fe.classes.forEach((x) => { r.feDu[x.k] = duVor + r.du20 * x.F; });
+        r.okFire = fe.klasse ? r.feDu[fe.klasse] <= fe.duMax + 1e-9 : null;
+      }
       // Kurzschluss / Fehlerschutz
       if (ikAvailable && In) {
         const Rloop = (st.rhoIk[mat] * L * (1 / S + 1 / r.Spe)) / npar;
@@ -452,7 +511,7 @@
       r.okMin = S >= (st.minSection[mat] || 0) - 1e-9;
       // Schaltvermögen
       r.okIcn = d.icn && ikMax ? ikMax <= d.icn : null;
-      const crit = [r.okLoad, r.okOverload, r.okDu, r.okMin, r.okShort, r.okFault, r.okIcn];
+      const crit = [r.okLoad, r.okOverload, r.okDu, r.okMin, r.okShort, r.okFault, r.okIcn, r.okFire];
       r.okAll = crit.every((c) => c !== false);
       rows.push(r);
     }
@@ -467,6 +526,7 @@
       ['okFault', 'Fehlerschutz'],
       ['okMin', 'Mindestquerschnitt'],
     ];
+    if (fe.aktiv && fe.cu && fe.klasse) crits.push(['okFire', `Funktionserhalt ${fe.klasse}`]);
     const critS = {};
     crits.forEach(([k]) => (critS[k] = firstOk(k)));
     const rec = rows.find((r) => r.okAll) || null;
@@ -482,6 +542,7 @@
     } else sel = rec;
 
     if (!rec) warn.push('Kein Querschnitt erfüllt alle Bedingungen – Schutzorgan, Verlegung oder Länge anpassen.');
+    if (fe.aktiv && fe.cu && fe.klasse && sel && sel.okFire === false) warn.push(`Funktionserhalt ${fe.klasse}: Spannungsfall im Brandfall ${fmt(sel.feDu[fe.klasse], 2)} % > ${fmt(fe.duMax, 1)} % beim gewählten Querschnitt.`);
     if (!ikAvailable) info.push('Kurzschluss- und Fehlerschutz nicht geprüft (keine Kurzschlussangaben).');
     if (basis === 'IB' && In && sel && In > sel.IzEff * tol) info.push(`Üu ${In} A schützt die Leitung nicht bei Überlast – Überlastschutz muss durch den Verbraucher bzw. Motorschutz sichergestellt sein.`);
     if (ikEndeGiven) info.push('Ik am Leitungsende vorgegeben – gilt für alle Querschnitte gleich.');
@@ -510,7 +571,7 @@
       kT, kTstep, temp, kSoil, kH, kHlabel, kHsrc, kG, kTot, Ikorr, IkorrPer, tol,
       Idu, cosphi, eta, duLimit, duVor, duMethod,
       ikMode, Zv, ikMax, ikAvailable, tMax, tMaxTxt, kreis, rcdFS, idn, zusatz,
-      motorIr: num(inp.motorIr), rows, rec, sel, governing, critS, leiter: inp.leiter || (threePh ? "3LNPE" : "LNPE"),
+      motorIr: num(inp.motorIr), rows, rec, sel, governing, critS, fe, leiter: inp.leiter || (threePh ? "3LNPE" : "LNPE"),
     };
   }
 
@@ -553,5 +614,5 @@
     return `${p}${core} mm²${q} ${mat} ${iso}`;
   }
 
-  g.LD = { compute, fuseTime, fuseCurrentAt, tripTime, peSection, kValue, kgSuggest, fmt, fmtS, fmtT, cableDesignation, SETTINGS_DEFAULT, METHOD_LABEL, METHOD_SHORT, TAB21_ROWS, tableNo, LS_MAG };
+  g.LD = { compute, FE_KLASSEN, FE_F100, FE_DU_DEFAULT, fuseTime, fuseCurrentAt, tripTime, peSection, kValue, kgSuggest, fmt, fmtS, fmtT, cableDesignation, SETTINGS_DEFAULT, METHOD_LABEL, METHOD_SHORT, TAB21_ROWS, tableNo, LS_MAG };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -24,8 +24,10 @@
 // ordner:  Standard-Installationsordner unter %LOCALAPPDATA%\Programs bzw. %ProgramFiles% (ohne Rückfrage vertraut).
 //          electron-builder (NSIS one-click, pro Benutzer) nimmt den Paketnamen (z. B. «zenit»), Inno/NSIS eigene Namen.
 // anzeigename/herausgeber: Uninstall-Eintrag (HKCU) – DisplayName (auch «Name 1.2.3») und Publisher müssen passen.
-// store:   Produkt-ID im Microsoft Store (9…, 12 Zeichen) oder null – «Installieren» öffnet dann die Store-Seite. Steht nur in
-//          der eingebauten Liste (die zentrale Liste hat das Feld nicht, damit ältere Apps sie weiter annehmen).
+// store:   Produkt-ID im Microsoft Store (9…, 12 Zeichen, aus dem Partner Center) oder null. Steht nur in der eingebauten
+//          Liste (die zentrale Liste hat das Feld nicht, damit ältere Apps sie weiter annehmen). Benutzt wird sie erst, wenn
+//          die App in der Liste «im Store live» steht (storelive.cjs, ab Verbund 1.5): dann öffnet «Installieren» die
+//          Store-Seite und die GitHub-Version leitet auf die Store-Version um (storewechsel.cjs).
 // alias:   Ausführungs-Alias der Store-Version, immer «sphere-<id>.exe» (abgeleitet, docs/store.md).
 
 const crypto = require('node:crypto');
@@ -37,7 +39,7 @@ const KATALOG_SCHLUESSEL = require('./katalog-schluessel.cjs');
  * Version der eingebauten Liste (JJJJMMTTnn). Bei JEDER Änderung an ROH erhöhen – der Workflow «Katalog» in
  * sphere-office veröffentlicht die Liste nur mit einer höheren Version, und Apps nehmen nur neuere Listen an.
  */
-const KATALOG_VERSION = 2026120701;
+const KATALOG_VERSION = 2026121801;
 /** Feste Adresse der zentralen Liste (Release «katalog» in sphere-office-releases, nie «latest»). */
 const ZENTRAL_URL = 'https://github.com/2014patrick/sphere-office-releases/releases/download/katalog/sphere-katalog.json';
 const ZENTRAL_PRAEFIX = Buffer.from('Sphere-Katalog-v1\n', 'utf8');
@@ -58,31 +60,33 @@ function muster(name) {
 const ROH = [
   // ---------------------------------------------------------------- Sphere Office
   {
-    id: 'zenit', name: 'Zenit', beschreibung: 'Kalender', gruppe: 'office', leiste: 'immer', taste: 1, farbe: '#9CB5CE',
+    id: 'zenit', store: '9PH1RLJVXFS6', name: 'Zenit', beschreibung: 'Kalender', gruppe: 'office', leiste: 'immer', taste: 1, farbe: '#9CB5CE',
     schema: 'zenit', technik: 'electron', exe: 'Zenit.exe', exeMuster: muster('Zenit'), ordner: ['zenit'],
     anzeigename: ['Zenit'], herausgeber: SPHERE, download: RELEASES('zenit-releases'),
   },
   {
     // Mail nimmt Links als «mailto:» an (eigene Verarbeitung seit 1.0) – kein eigenes Schema.
-    id: 'mail', name: 'Mail', beschreibung: 'E-Mail', gruppe: 'office', leiste: 'immer', taste: 2, farbe: '#8FB6DD',
+    id: 'mail', store: '9P17KJ3NRF5D', name: 'Mail', beschreibung: 'E-Mail', gruppe: 'office', leiste: 'immer', taste: 2, farbe: '#8FB6DD',
     schema: null, technik: 'electron', exe: 'Mail.exe', exeMuster: /^Mail\.exe$/i, ordner: ['mail'],
     anzeigename: ['Mail'], herausgeber: SPHERE, download: RELEASES('mail-releases'),
   },
   {
-    id: 'planwerk', name: 'Planwerk', beschreibung: 'Projekte', gruppe: 'office', leiste: 'immer', taste: 3,
+    id: 'planwerk', store: '9PL9J6FLW3ZD', name: 'Planwerk', beschreibung: 'Projekte', gruppe: 'office', leiste: 'immer', taste: 3,
     farbe: '#E8A530', schema: 'planwerk', technik: 'electron', exe: 'Planwerk.exe', exeMuster: muster('Planwerk'),
     ordner: ['planwerk'], anzeigename: ['Planwerk'], herausgeber: SPHERE, download: RELEASES('planwerk-releases'),
   },
   {
     // Veröffentlicht seit 0.1.1 (folio-releases, signiert): immer in der Leiste, sonst grau mit «Installieren».
-    id: 'folio', name: 'Folio', beschreibung: 'PDF und Pläne', gruppe: 'office', leiste: 'immer', taste: 4,
+    id: 'folio', store: '9P7J4FPKQRQC', name: 'Folio', beschreibung: 'PDF und Pläne', gruppe: 'office', leiste: 'immer', taste: 4,
     farbe: '#3FB6C3', schema: 'folio', technik: 'electron', exe: 'Folio.exe', exeMuster: muster('Folio'), ordner: ['folio'],
-    anzeigename: ['Folio'], herausgeber: SPHERE, download: RELEASES('folio-releases'), dateien: ['.pdf'],
+    anzeigename: ['Folio'], herausgeber: SPHERE, download: RELEASES('folio-releases'),
+    // ab Folio 0.8.0: XPS/OXPS öffnen (als PDF umgewandelt) und Anmerkungen austauschen (XFDF/FDF)
+    dateien: ['.pdf', '.xps', '.oxps', '.xfdf', '.fdf'],
   },
   {
     // Tabellen (wie Excel). Veröffentlicht seit 0.1.0 (05.12.2026, raster-releases, signiert): immer in der Leiste,
     // sonst grau mit «Installieren».
-    id: 'raster', name: 'Raster', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'immer', taste: 5,
+    id: 'raster', store: '9P92Z491C2PK', name: 'Raster', beschreibung: 'Tabellen', gruppe: 'office', leiste: 'immer', taste: 5,
     farbe: '#2FA46F', schema: 'raster', technik: 'electron', exe: 'Raster.exe', exeMuster: muster('Raster'),
     ordner: ['raster'], anzeigename: ['Raster'], herausgeber: SPHERE, download: RELEASES('raster-releases'),
     dateien: ['.xlsx', '.xlsm', '.csv'],
@@ -90,14 +94,14 @@ const ROH = [
   {
     // Texte (wie Word). Veröffentlicht seit 0.1.0 (05.12.2026, feder-releases, signiert): immer in der Leiste,
     // sonst grau mit «Installieren».
-    id: 'feder', name: 'Feder', beschreibung: 'Texte', gruppe: 'office', leiste: 'immer', taste: 6,
+    id: 'feder', store: '9PHDK6MB34N7', name: 'Feder', beschreibung: 'Texte', gruppe: 'office', leiste: 'immer', taste: 6,
     farbe: '#2C5BD0', schema: 'feder', technik: 'electron', exe: 'Feder.exe', exeMuster: muster('Feder'),
     ordner: ['feder'], anzeigename: ['Feder'], herausgeber: SPHERE, download: RELEASES('feder-releases'), dateien: ['.docx'],
   },
   {
     // Präsentationen (wie PowerPoint). Veröffentlicht seit 0.1.0 (05.12.2026, prisma-releases, signiert): immer in
     // der Leiste, sonst grau mit «Installieren».
-    id: 'prisma', name: 'Prisma', beschreibung: 'Präsentationen', gruppe: 'office', leiste: 'immer', taste: 7,
+    id: 'prisma', store: '9MWN18X5NJFC', name: 'Prisma', beschreibung: 'Präsentationen', gruppe: 'office', leiste: 'immer', taste: 7,
     farbe: '#E5603F', schema: 'prisma', technik: 'electron', exe: 'Prisma.exe', exeMuster: muster('Prisma'),
     ordner: ['prisma'], anzeigename: ['Prisma'], herausgeber: SPHERE, download: RELEASES('prisma-releases'), dateien: ['.pptx'],
   },
@@ -106,7 +110,7 @@ const ROH = [
     // Leiste, sonst grau mit «Installieren». Keine Ziffer (1–9 sind vergeben). Öffnet jede Textdatei – aus dem Explorer
     // prüft Griffel die Befehlszeile selbst (dateienAusArgv ohne Endungsliste, nie UNC); «dateien» hier sind nur die
     // Endungen, die andere Apps mit oeffnenMit an Griffel geben dürfen.
-    id: 'griffel', name: 'Griffel', beschreibung: 'Texteditor', gruppe: 'office', leiste: 'immer', taste: null,
+    id: 'griffel', store: '9P9SQRH3GZMF', name: 'Griffel', beschreibung: 'Texteditor', gruppe: 'office', leiste: 'immer', taste: null,
     farbe: '#7C93AB', schema: 'griffel', technik: 'electron', exe: 'Griffel.exe', exeMuster: muster('Griffel'),
     ordner: ['griffel'], anzeigename: ['Griffel'], herausgeber: SPHERE, download: RELEASES('griffel-releases'),
     dateien: ['.txt', '.log', '.ini', '.cfg', '.json', '.xml', '.csv', '.md', '.bat', '.cmd', '.ps1', '.reg'],
@@ -114,7 +118,7 @@ const ROH = [
   {
     // Rechnungen, Offerten, Mahnungen mit QR-Rechnung. Keine Ziffer (1–9 sind vergeben). Veröffentlicht seit 05.12.2026
     // (0.1.1): immer in der Leiste, nicht installiert grau mit «Installieren». Öffnet keine Dateien (eigener Tresor).
-    id: 'kontor', name: 'Kontor', beschreibung: 'Rechnungen', gruppe: 'office', leiste: 'immer', taste: null,
+    id: 'kontor', store: '9NP5TPQMT1QF', name: 'Kontor', beschreibung: 'Rechnungen', gruppe: 'office', leiste: 'immer', taste: null,
     farbe: '#B23A6B', schema: 'kontor', technik: 'electron', exe: 'Kontor.exe', exeMuster: muster('Kontor'),
     ordner: ['kontor'], anzeigename: ['Kontor'], herausgeber: SPHERE, download: RELEASES('kontor-releases'),
   },
@@ -133,17 +137,17 @@ const ROH = [
     ordner: ['sphere-office'], anzeigename: ['Sphere Office'], herausgeber: SPHERE, download: null,
   },
   {
-    id: 'orbit', name: 'Orbit', beschreibung: 'Zeiterfassung', gruppe: 'weitere', leiste: 'installiert', taste: 9,
+    id: 'orbit', store: '9NDZTZF5XQ23', name: 'Orbit', beschreibung: 'Zeiterfassung', gruppe: 'weitere', leiste: 'installiert', taste: 9,
     farbe: '#96AFC8', schema: null, technik: 'go', exe: 'Orbit.exe', exeMuster: muster('Orbit'), ordner: ['Orbit'],
     anzeigename: ['Orbit'], herausgeber: SPHERE, download: RELEASES('orbit-releases'),
   },
   {
-    id: 'komma', name: 'Komma', beschreibung: 'Rechtschreibung', gruppe: 'weitere', leiste: 'installiert', taste: null,
+    id: 'komma', store: '9ND34SH4VW4H', name: 'Komma', beschreibung: 'Rechtschreibung', gruppe: 'weitere', leiste: 'installiert', taste: null,
     farbe: '#1ED69A', schema: null, technik: 'go', exe: 'Komma.exe', exeMuster: muster('Komma'), ordner: ['Komma'],
     anzeigename: ['Komma'], herausgeber: SPHERE, download: RELEASES('komma-releases'),
   },
   {
-    id: 'abendrot', name: 'Abendrot', beschreibung: 'Bildschirmfarbe', gruppe: 'weitere', leiste: 'installiert', taste: null,
+    id: 'abendrot', store: '9N8WK8MW4SGV', name: 'Abendrot', beschreibung: 'Bildschirmfarbe', gruppe: 'weitere', leiste: 'installiert', taste: null,
     farbe: '#E2A15C', schema: null, technik: 'dotnet', exe: 'Abendrot.exe', exeMuster: muster('Abendrot'),
     ordner: ['Sphere Interactive\\Abendrot', 'Abendrot'], anzeigename: ['Abendrot'], herausgeber: SPHERE,
     download: RELEASES('abendrot-updates'),
@@ -154,12 +158,12 @@ const ROH = [
     anzeigename: ['Batzen'], herausgeber: PATRICK, download: RELEASES('batzen-releases'),
   },
   {
-    id: 'leitdim', name: 'LeitDim', beschreibung: 'Leitungen', gruppe: 'weitere', leiste: 'installiert',
+    id: 'leitdim', store: '9N5Q9WZPSG5P', name: 'LeitDim', beschreibung: 'Leitungen', gruppe: 'weitere', leiste: 'installiert',
     taste: null, farbe: '#3E9BE0', schema: null, technik: 'electron', exe: 'LeitDim.exe', exeMuster: muster('LeitDim'),
     ordner: ['leitdim'], anzeigename: ['LeitDim'], herausgeber: PATRICK, download: RELEASES('leitdim-releases'),
   },
   {
-    id: 'support-center', name: 'Support Center', beschreibung: 'Support', gruppe: 'weitere', leiste: 'installiert',
+    id: 'support-center', store: '9P7NF4BCS0L5', name: 'Support Center', beschreibung: 'Support', gruppe: 'weitere', leiste: 'installiert',
     taste: null, farbe: '#E8A530', schema: null, technik: 'electron', exe: 'Support Center.exe',
     exeMuster: muster('Support Center'), ordner: ['support-center'], anzeigename: ['Support Center'], herausgeber: SPHERE,
     download: RELEASES('support-center-releases'),

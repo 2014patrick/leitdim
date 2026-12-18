@@ -301,6 +301,8 @@ export declare function datenUmziehen(o: {
   von: string;
   nach: string;
   eintraege: string[];
+  /** Pfade innerhalb der Einträge, die nicht mitkommen (Zwischenspeicher), «/» als Trenner, z. B. «data/blobs». */
+  auslassen?: string[];
   app?: string;
   plattform?: string;
   jetzt?: () => number;
@@ -310,9 +312,13 @@ export declare function datenOrdnerBereitstellen(o: {
   name: string;
   von: string;
   eintraege: string[];
+  auslassen?: string[];
   o?: OrtOptionen;
   jetzt?: () => number;
 }): Promise<{ ordner: string; status: 'bereit' | 'vorhanden' | 'neu' | 'umgezogen' | 'alt'; neu: boolean; dateien?: number; bytes?: number; fehler?: DatenFehler }>;
+/** Synchron (gleiche Regeln) – für Apps, die den Datenordner schon beim Laden brauchen. */
+export declare function datenUmziehenSync(o: Parameters<typeof datenUmziehen>[0]): Awaited<ReturnType<typeof datenUmziehen>>;
+export declare function datenOrdnerBereitstellenSync(o: Parameters<typeof datenOrdnerBereitstellen>[0]): Awaited<ReturnType<typeof datenOrdnerBereitstellen>>;
 /** Läuft die App als Paket aus dem Microsoft Store? (process.windowsStore) */
 export declare function istStorePaket(o?: { windowsStore?: boolean }): boolean;
 /** «sphere-<id>.exe» */
@@ -326,6 +332,51 @@ export declare function storeSeite(id: string): string;
 /** Store-Seite eines Katalog-Eintrags (gültige Produkt-ID) oder null – «Installieren» öffnet sie zuerst. */
 export declare function storeZiel(e: KatalogEintrag | null): string | null;
 export declare const STORE_ID_RE: RegExp;
+
+// ------------------------------------------------------------------- Liste «im Store live», Wechsel GitHub → Store
+/** Geltende Liste (abgelegt und neuer, sonst eingebaut): IDs der Apps, deren Store-Seite öffentlich ist. */
+export declare const STORE_LIVE: { readonly version: number; readonly zentral: boolean; readonly ids: ReadonlySet<string> };
+export declare const STORE_LIVE_VERSION: number;
+export declare const STORE_LIVE_URL: string;
+export declare function istStoreLive(id: string): boolean;
+export declare function storeLiveExport(): { format: 'sphere-store-live'; version: number; apps: Array<{ id: string; store: string }> };
+export declare function storeLivePruefen(bytes: Uint8Array, o?: { schluessel?: string; katalog?: readonly KatalogEintrag[] }): { version: number; ids: Set<string> };
+/** Bei der Update-Prüfung holen (wie katalogAktualisieren); gilt ab dem nächsten Start. Wirft bei Fehlern. */
+export declare function storeLiveAktualisieren(o: { holen: (url: string, o: { maxBytes: number }) => Promise<Uint8Array> }): Promise<{ neu: boolean; version: number }>;
+export type StoreWechselArt = 'aus' | 'anbieten' | 'installiert';
+export interface StoreWechselZustand {
+  readonly art: StoreWechselArt;
+  readonly grund: string | null;
+  readonly variante: string | null;
+  readonly storeId: string | null;
+  /** «Später» abgelaufen – beimStart() fragt */
+  readonly faellig: boolean;
+}
+export interface StoreWechsel {
+  zustand(): StoreWechselZustand;
+  /** Von Hand (Info): fragt sofort */
+  anbieten(): Promise<{ ok: boolean; schritt: string; grund?: string }>;
+  /** Beim normalen Start (nie im Selbsttest): fragt, wenn fällig */
+  beimStart(): Promise<{ ok: boolean; schritt: string }>;
+  /** In der Beenden-Routine VOR einem Update: startet den Deinstaller, wenn «Jetzt wechseln» bestätigt wurde */
+  beimBeenden(): Promise<{ gestartet: boolean; fehler?: string }>;
+  /** Steht das Deinstallieren an? (dann kein Update installieren, nicht neu starten) */
+  entferntBeimBeenden(): boolean;
+  stoppen(): void;
+}
+export declare function createStoreWechsel(o: {
+  id: string;
+  installation: { art: string | null; exe: string | null };
+  /** Deinstaller neben der EXE, z. B. «Uninstall Folio.exe» */
+  uninstaller?: string;
+  datenOrdner?: string;
+  dialog: (opts: Record<string, unknown>) => Promise<{ response: number }>;
+  oeffnen: (url: string) => Promise<void>;
+  ordnerZeigen?: (datei: string) => void;
+  beenden: () => void;
+  log?: (m: string) => void;
+}): StoreWechsel;
+export declare const STORE_WECHSEL_DATEI: string;
 
 // ------------------------------------------------------------------------------------- Wechsel im gleichen Fenster
 export declare const FENSTER_VERSION: 1;

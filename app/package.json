@@ -1,7 +1,7 @@
 {
   "name": "leitdim",
   "productName": "LeitDim",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Leitungsdimensionierung nach NIN 2025 – Strombelastbarkeit, Spannungsfall, Überlast-, Kurzschluss- und Fehlerschutz",
   "main": "main.js",
   "author": "Patrick Thommen",

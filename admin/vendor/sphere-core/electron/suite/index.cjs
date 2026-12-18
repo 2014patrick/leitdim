@@ -5,7 +5,7 @@
 //   TypeScript: import { createVerbund } from '<…>/vendor/sphere-core/electron/suite'  (Typen: index.d.ts)
 // Kopie in einer App nie von Hand ändern.
 
-const VERBUND_VERSION = '1.4.0';
+const VERBUND_VERSION = '1.5.1';
 
 const { KATALOG, KATALOG_VERSION, KATALOG_QUELLE, ZENTRAL_URL, katalogEintrag, eintragFuerSchema, katalogPruefen, katalogExport, zentralePruefen, katalogAktualisieren } = require('./katalog.cjs');
 const {
@@ -62,7 +62,9 @@ const { linkArgumente, absichtenAusArgv, dateienAusArgv, AbsichtenPuffer, zweite
 const { PROTOKOLL_ARGUMENTE, protokollBefehl, protokollRegistrieren, protokollEntfernen } = require('./protokoll.cjs');
 const { createVerbund, electronBestaetigung, eigeneInstallation, KANAELE, FREIGABEN_DATEI, storeSeite, storeZiel, STORE_ID_RE } = require('./verbund.cjs');
 const { FENSTER_VERSION, uebergabeBauen, uebergabePruefen, uebergabeAusArgv, lageSichtbar } = require('./fenster.cjs');
-const { DATEN_FORMAT, DATEN_MARKE, DatenFehler, appDatenOrdner, datenUmziehen, datenOrdnerBereitstellen } = require('./daten.cjs');
+const { STORE_LIVE, STORE_LIVE_VERSION, STORE_LIVE_URL, istStoreLive, storeLiveExport, storeLivePruefen, storeLiveAktualisieren } = require('./storelive.cjs');
+const { createStoreWechsel, STORE_WECHSEL_DATEI } = require('./storewechsel.cjs');
+const { DATEN_FORMAT, DATEN_MARKE, DatenFehler, appDatenOrdner, datenUmziehen, datenOrdnerBereitstellen, datenUmziehenSync, datenOrdnerBereitstellenSync } = require('./daten.cjs');
 
 module.exports = {
   VERBUND_VERSION,
@@ -92,6 +94,16 @@ module.exports = {
   aliasName,
   aliasPfad,
   aliasPruefen,
+  // Liste «im Store live» und Wechsel GitHub → Store (Verbund 1.5, docs/store.md «Wechsel»)
+  STORE_LIVE,
+  STORE_LIVE_VERSION,
+  STORE_LIVE_URL,
+  istStoreLive,
+  storeLiveExport,
+  storeLivePruefen,
+  storeLiveAktualisieren,
+  createStoreWechsel,
+  STORE_WECHSEL_DATEI,
   // Eigene Daten ausserhalb von AppData (Verbund 1.4, docs/store.md «Daten»)
   DATEN_FORMAT,
   DATEN_MARKE,
@@ -99,6 +111,8 @@ module.exports = {
   appDatenOrdner,
   datenUmziehen,
   datenOrdnerBereitstellen,
+  datenUmziehenSync,
+  datenOrdnerBereitstellenSync,
   // Links (Querverbindungen)
   LINK_VERSION,
   MAX_LINK,

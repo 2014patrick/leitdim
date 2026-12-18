@@ -48,6 +48,22 @@ function appDatenOrdner(name, o = {}) {
   return pfadModul(o.plattform).join(verbundOrdner(o), name);
 }
 
+/** Ausgelassene Pfade (Zwischenspeicher in einem Daten-Ordner, z. B. «data/blobs»): relativ, «/» als Trenner. */
+function auslassenPruefen(auslassen) {
+  if (auslassen === undefined || auslassen === null) return new Set();
+  if (!Array.isArray(auslassen) || auslassen.length > 50) throw new DatenFehler('EINTRAG', 'Ungültige Liste der ausgelassenen Pfade.');
+  const out = new Set();
+  for (const a of auslassen) {
+    if (typeof a !== 'string' || a.length > 240) throw new DatenFehler('EINTRAG', 'Ungültiger ausgelassener Pfad.');
+    const teile = a.split('/');
+    if (teile.length < 1 || !teile.every((t) => EINTRAG_RE.test(t) && t !== '.' && t !== '..' && !/^\s|[\s.]$/.test(t))) {
+      throw new DatenFehler('EINTRAG', `Ungültiger ausgelassener Pfad: ${a}`);
+    }
+    out.add(teile.join('/'));
+  }
+  return out;
+}
+
 function eintragGueltig(e) {
   return typeof e === 'string' && EINTRAG_RE.test(e) && e !== '.' && e !== '..' && !/^\s|[\s.]$/.test(e) && !e.startsWith('.sphere-');
 }
@@ -105,13 +121,14 @@ async function dateiKopieren(von, nach) {
 }
 
 /** Rekursiv kopieren; nur gewöhnliche Dateien und Ordner (Verknüpfungen/Geräte → Fehler). */
-async function baumKopieren(von, nach, rel, liste) {
+async function baumKopieren(von, nach, rel, liste, auslassen = new Set()) {
+  if (auslassen.has(rel)) return; // Zwischenspeicher: nicht mitnehmen (auch keine Prüfung, ob Verknüpfung)
   const st = await fs.promises.lstat(von);
   if (st.isSymbolicLink()) throw new DatenFehler('VERKNUEPFUNG', `Verknüpfung im Datenordner wird nicht übernommen: ${rel}`);
   if (st.isDirectory()) {
     await fs.promises.mkdir(nach);
     const namen = (await fs.promises.readdir(von)).sort();
-    for (const n of namen) await baumKopieren(path.join(von, n), path.join(nach, n), rel ? `${rel}/${n}` : n, liste);
+    for (const n of namen) await baumKopieren(path.join(von, n), path.join(nach, n), rel ? `${rel}/${n}` : n, liste, auslassen);
     liste.push({ rel, ordner: true });
     return;
   }
@@ -173,6 +190,7 @@ async function sperreNehmen(nach, jetzt) {
  * @param {string} o.nach       neuer Ordner (appDatenOrdner(name))
  * @param {string[]} o.eintraege Namen der Dateien/Ordner in «von», die zu den Daten gehören (nie Caches)
  * @param {string} [o.app]      Name für die Notiz im alten Ordner
+ * @param {string[]} [o.auslassen] Pfade innerhalb der Einträge, die nicht mitkommen (Zwischenspeicher, z. B. «data/blobs»)
  * @returns {Promise<{status:'bereit'|'vorhanden'|'neu'|'umgezogen', ordner:string, altAuchDa?:boolean, dateien?:number, bytes?:number}>}
  *   bereit     – schon eingerichtet (Marke vorhanden): nichts getan
  *   vorhanden  – im neuen Ordner lagen schon Daten (ohne Marke): nichts kopiert, Marke geschrieben
@@ -181,7 +199,7 @@ async function sperreNehmen(nach, jetzt) {
  * Wirft DatenFehler (code BELEGT, VERKNUEPFUNG, SPEZIAL, GEAENDERT, PRUEFUNG, PFAD, EINTRAG) – dann ist im neuen Ordner
  * nichts Halbes geblieben; die App arbeitet für diese Sitzung am alten Ort weiter und versucht es beim nächsten Start.
  */
-async function datenUmziehen({ von, nach, eintraege, app = '', plattform = process.platform, jetzt = Date.now } = {}) {
+async function datenUmziehen({ von, nach, eintraege, auslassen, app = '', plattform = process.platform, jetzt = Date.now } = {}) {
   for (const [n, p] of [['von', von], ['nach', nach]]) {
     if (!lokalerPfadPruefen(p, { plattform, ordner: true }).ok) throw new DatenFehler('PFAD', `Ungültiger Pfad (${n}).`);
   }
@@ -189,6 +207,7 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
   if (!Array.isArray(eintraege) || eintraege.length === 0 || !eintraege.every(eintragGueltig) || new Set(eintraege).size !== eintraege.length) {
     throw new DatenFehler('EINTRAG', 'Ungültige Liste der Daten-Einträge.');
   }
+  const ohne = auslassenPruefen(auslassen);
   await fs.promises.mkdir(nach, { recursive: true });
   const marke = await markeLesen(nach);
   if (marke && !marke.kaputt) return { status: 'bereit', ordner: nach };
@@ -213,6 +232,11 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
       await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'vorhanden', zeit });
       return { status: 'vorhanden', ordner: nach };
     }
+    if (await lstatOderNull(path.join(von, NOTIZ))) {
+      // Schon einmal umgezogen, aber der neue Ordner ist weg (gelöscht, anderes Benutzerprofil …): die Daten am alten
+      // Ort sind die ALTE Fassung – nie still wieder übernehmen und nie still leer neu beginnen.
+      throw new DatenFehler('UNKLAR', `Die Daten wurden schon einmal nach ${nach} übernommen, der Ordner fehlt aber – bitte prüfen.`);
+    }
     if (altDa.length === 0) {
       await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'neu', zeit });
       return { status: 'neu', ordner: nach };
@@ -221,7 +245,7 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
     zwischen = path.join(nach, `${ZWISCHEN}${crypto.randomBytes(6).toString('hex')}`);
     await fs.promises.mkdir(zwischen);
     const liste = [];
-    for (const e of altDa) await baumKopieren(path.join(von, e), path.join(zwischen, e), e, liste);
+    for (const e of altDa) await baumKopieren(path.join(von, e), path.join(zwischen, e), e, liste, ohne);
 
     // Prüfen: Kopie = gelesene Quelle, und die Quelle hat sich während des Kopierens nicht verändert.
     let bytes = 0;
@@ -253,7 +277,7 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
       }
       throw new DatenFehler('PRUEFUNG', 'Daten konnten nicht übernommen werden.', err);
     }
-    await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'umgezogen', zeit, von, eintraege: altDa, dateien, bytes });
+    await jsonAtomar(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'umgezogen', zeit, von, eintraege: altDa, ...(ohne.size ? { ausgelassen: [...ohne] } : {}), dateien, bytes });
     await fs.promises.rm(zwischen, { recursive: true, force: true });
     zwischen = null;
     try {
@@ -280,11 +304,11 @@ async function datenUmziehen({ von, nach, eintraege, app = '', plattform = proce
  * @returns {Promise<{ordner:string, status:string, neu:boolean, fehler?:DatenFehler}>}
  *   neu=true: die App arbeitet im neuen Ordner; bei einem Fehler am alten Ort («von») – mit fehler zum Anzeigen.
  */
-async function datenOrdnerBereitstellen({ name, von, eintraege, o = {}, jetzt } = {}) {
+async function datenOrdnerBereitstellen({ name, von, eintraege, auslassen, o = {}, jetzt } = {}) {
   let nach;
   try {
     nach = appDatenOrdner(name, o);
-    const r = await datenUmziehen({ von, nach, eintraege, app: name, plattform: o.plattform || process.platform, ...(jetzt ? { jetzt } : {}) });
+    const r = await datenUmziehen({ von, nach, eintraege, auslassen, app: name, plattform: o.plattform || process.platform, ...(jetzt ? { jetzt } : {}) });
     return { ordner: r.ordner, status: r.status, neu: true, ...(r.dateien != null ? { dateien: r.dateien, bytes: r.bytes } : {}) };
   } catch (e) {
     const fehler = e instanceof DatenFehler ? e : new DatenFehler('FEHLER', String(e && e.message ? e.message : e), e);
@@ -292,4 +316,217 @@ async function datenOrdnerBereitstellen({ name, von, eintraege, o = {}, jetzt } 
   }
 }
 
-module.exports = { DATEN_FORMAT, DATEN_MARKE, DatenFehler, appDatenOrdner, datenUmziehen, datenOrdnerBereitstellen };
+// ---------------------------------------------------------------------------------------------------------------
+// Synchron (für Apps, die ihren Datenordner schon beim Laden des Hauptprozesses brauchen, z. B. Planwerk). Gleiche
+// Regeln und gleiche Marke wie oben; blockiert nur beim ersten Start einmal für die Dauer des Kopierens.
+
+function lstatOderNullSync(p) {
+  try {
+    return fs.lstatSync(p);
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+function hashDateiSync(p) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(p, 'r');
+  let groesse = 0;
+  try {
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      groesse += n;
+      h.update(buf.subarray(0, n));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { sha256: h.digest('hex'), groesse };
+}
+
+function baumKopierenSync(von, nach, rel, liste, auslassen = new Set()) {
+  if (auslassen.has(rel)) return;
+  const st = fs.lstatSync(von);
+  if (st.isSymbolicLink()) throw new DatenFehler('VERKNUEPFUNG', `Verknüpfung im Datenordner wird nicht übernommen: ${rel}`);
+  if (st.isDirectory()) {
+    fs.mkdirSync(nach);
+    for (const n of fs.readdirSync(von).sort()) baumKopierenSync(path.join(von, n), path.join(nach, n), rel ? `${rel}/${n}` : n, liste, auslassen);
+    liste.push({ rel, ordner: true });
+    return;
+  }
+  if (!st.isFile()) throw new DatenFehler('SPEZIAL', `Keine gewöhnliche Datei: ${rel}`);
+  const q = hashDateiSync(von);
+  fs.copyFileSync(von, nach, fs.constants.COPYFILE_EXCL);
+  const fd = fs.openSync(nach, 'r+');
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  liste.push({ rel, von, nach, ...q });
+}
+
+function jsonAtomarSync(datei, obj) {
+  const tmp = `${datei}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, 'wx');
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(obj, null, 2)}\n`, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, datei);
+}
+
+function markeLesenSync(nach) {
+  try {
+    const t = fs.readFileSync(path.join(nach, DATEN_MARKE), 'utf8');
+    if (t.length > 64 * 1024) return { kaputt: true };
+    const o = JSON.parse(t);
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : { kaputt: true };
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return null;
+    return { kaputt: true };
+  }
+}
+
+function sperreNehmenSync(nach, jetzt) {
+  const datei = path.join(nach, SPERRE);
+  for (let versuch = 0; versuch < 2; versuch++) {
+    try {
+      const fd = fs.openSync(datei, 'wx');
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, zeit: new Date(jetzt()).toISOString() }));
+      fs.closeSync(fd);
+      return datei;
+    } catch (e) {
+      if (!e || e.code !== 'EEXIST') throw e;
+      const st = lstatOderNullSync(datei);
+      if (st && jetzt() - st.mtimeMs > SPERRE_VERALTET_MS) {
+        fs.rmSync(datei, { force: true });
+        continue;
+      }
+      throw new DatenFehler('BELEGT', 'Der Datenordner wird gerade von einem anderen Programm eingerichtet.');
+    }
+  }
+  throw new DatenFehler('BELEGT', 'Der Datenordner wird gerade von einem anderen Programm eingerichtet.');
+}
+
+/** Wie datenUmziehen, aber synchron. */
+function datenUmziehenSync({ von, nach, eintraege, auslassen, app = '', plattform = process.platform, jetzt = Date.now } = {}) {
+  for (const [n, p] of [['von', von], ['nach', nach]]) {
+    if (!lokalerPfadPruefen(p, { plattform, ordner: true }).ok) throw new DatenFehler('PFAD', `Ungültiger Pfad (${n}).`);
+  }
+  if (liegtIn(nach, von, plattform) || liegtIn(von, nach, plattform)) throw new DatenFehler('PFAD', 'Alter und neuer Ordner überschneiden sich.');
+  if (!Array.isArray(eintraege) || eintraege.length === 0 || !eintraege.every(eintragGueltig) || new Set(eintraege).size !== eintraege.length) {
+    throw new DatenFehler('EINTRAG', 'Ungültige Liste der Daten-Einträge.');
+  }
+  const ohne = auslassenPruefen(auslassen);
+  fs.mkdirSync(nach, { recursive: true });
+  const marke = markeLesenSync(nach);
+  if (marke && !marke.kaputt) return { status: 'bereit', ordner: nach };
+  let sperre;
+  try {
+    sperre = sperreNehmenSync(nach, jetzt);
+  } catch (e) {
+    if (e instanceof DatenFehler) throw e;
+    throw new DatenFehler('FEHLER', `Datenordner konnte nicht eingerichtet werden: ${e && e.message ? e.message : e}`, e);
+  }
+  let zwischen = null;
+  try {
+    const m2 = markeLesenSync(nach);
+    if (m2 && !m2.kaputt) return { status: 'bereit', ordner: nach };
+    const altDa = eintraege.filter((e) => lstatOderNullSync(path.join(von, e)));
+    const neuDa = eintraege.filter((e) => lstatOderNullSync(path.join(nach, e)));
+    const zeit = new Date(jetzt()).toISOString();
+    if (neuDa.length > 0) {
+      if (altDa.length > 0) throw new DatenFehler('UNKLAR', `Im neuen Datenordner (${nach}) und am bisherigen Ort liegen Daten – bitte prüfen.`);
+      jsonAtomarSync(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'vorhanden', zeit });
+      return { status: 'vorhanden', ordner: nach };
+    }
+    if (lstatOderNullSync(path.join(von, NOTIZ))) {
+      throw new DatenFehler('UNKLAR', `Die Daten wurden schon einmal nach ${nach} übernommen, der Ordner fehlt aber – bitte prüfen.`);
+    }
+    if (altDa.length === 0) {
+      jsonAtomarSync(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'neu', zeit });
+      return { status: 'neu', ordner: nach };
+    }
+    zwischen = path.join(nach, `${ZWISCHEN}${crypto.randomBytes(6).toString('hex')}`);
+    fs.mkdirSync(zwischen);
+    const liste = [];
+    for (const e of altDa) baumKopierenSync(path.join(von, e), path.join(zwischen, e), e, liste, ohne);
+    let bytes = 0;
+    let dateien = 0;
+    for (const d of liste) {
+      if (d.ordner) continue;
+      const kopie = hashDateiSync(d.nach);
+      if (kopie.sha256 !== d.sha256 || kopie.groesse !== d.groesse) throw new DatenFehler('PRUEFUNG', `Kopie stimmt nicht: ${d.rel}`);
+      const quelle = hashDateiSync(d.von);
+      if (quelle.sha256 !== d.sha256 || quelle.groesse !== d.groesse) throw new DatenFehler('GEAENDERT', `Datei hat sich während des Umzugs verändert: ${d.rel}`);
+      bytes += d.groesse;
+      dateien += 1;
+    }
+    const uebernommen = [];
+    try {
+      for (const e of altDa) {
+        fs.renameSync(path.join(zwischen, e), path.join(nach, e));
+        uebernommen.push(e);
+      }
+    } catch (err) {
+      for (const e of uebernommen.reverse()) {
+        try {
+          fs.renameSync(path.join(nach, e), path.join(zwischen, e));
+        } catch {
+          /* siehe datenUmziehen */
+        }
+      }
+      throw new DatenFehler('PRUEFUNG', 'Daten konnten nicht übernommen werden.', err);
+    }
+    jsonAtomarSync(path.join(nach, DATEN_MARKE), { format: DATEN_FORMAT, art: 'umgezogen', zeit, von, eintraege: altDa, ...(ohne.size ? { ausgelassen: [...ohne] } : {}), dateien, bytes });
+    fs.rmSync(zwischen, { recursive: true, force: true });
+    zwischen = null;
+    try {
+      fs.writeFileSync(
+        path.join(von, NOTIZ),
+        `Die Daten${app ? ` von ${app}` : ''} liegen seit ${zeit.slice(0, 10)} in:\r\n${nach}\r\n\r\n` +
+          `Die Dateien hier sind die alte Fassung (Sicherung vom Umzug) und werden nicht mehr benutzt.\r\n` +
+          `Sie dürfen bleiben; löschen erst, wenn im neuen Ordner alles stimmt.\r\n`,
+      );
+    } catch {
+      /* freiwillig */
+    }
+    return { status: 'umgezogen', ordner: nach, dateien, bytes };
+  } catch (e) {
+    if (e instanceof DatenFehler) throw e;
+    throw new DatenFehler('FEHLER', `Datenordner konnte nicht eingerichtet werden: ${e && e.message ? e.message : e}`, e);
+  } finally {
+    if (zwischen) {
+      try {
+        fs.rmSync(zwischen, { recursive: true, force: true });
+      } catch {
+        /* bleibt liegen, stört nicht (Name .sphere-umzug-…) */
+      }
+    }
+    try {
+      fs.rmSync(sperre, { force: true });
+    } catch {
+      /* egal */
+    }
+  }
+}
+
+/** Wie datenOrdnerBereitstellen, aber synchron (wirft nie). */
+function datenOrdnerBereitstellenSync({ name, von, eintraege, auslassen, o = {}, jetzt } = {}) {
+  try {
+    const nach = appDatenOrdner(name, o);
+    const r = datenUmziehenSync({ von, nach, eintraege, auslassen, app: name, plattform: o.plattform || process.platform, ...(jetzt ? { jetzt } : {}) });
+    return { ordner: r.ordner, status: r.status, neu: true, ...(r.dateien != null ? { dateien: r.dateien, bytes: r.bytes } : {}) };
+  } catch (e) {
+    const fehler = e instanceof DatenFehler ? e : new DatenFehler('FEHLER', String(e && e.message ? e.message : e), e);
+    return { ordner: von, status: 'alt', neu: false, fehler };
+  }
+}
+
+module.exports = { DATEN_FORMAT, DATEN_MARKE, DatenFehler, appDatenOrdner, datenUmziehen, datenOrdnerBereitstellen, datenUmziehenSync, datenOrdnerBereitstellenSync };

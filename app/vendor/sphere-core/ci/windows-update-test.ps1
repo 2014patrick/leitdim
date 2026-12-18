@@ -151,6 +151,17 @@ try {
     $setupCopy = Join-Path $env:TEMP "$AppId-update-test-setup.exe"
     Copy-Item -LiteralPath $App -Destination $setupCopy -Force
     $r = Invoke-UpdateTest $exePath $setupCopy (Join-Path $WorkDir "$AppId-update-test-installer.json") 90
+    # Update-Kern 1.2.0: Solange das Setup läuft, ist seine Datei gesperrt – daran erkennt eine zu früh wieder
+    # geöffnete App «wird gerade aktualisiert» (installInProgress) statt fälschlich «ging nicht» zu melden.
+    if ($r.statusFile -and (Test-Path -LiteralPath $r.statusFile)) {
+      $st0 = Get-Content -LiteralPath $r.statusFile -Raw | ConvertFrom-Json
+      if ($st0.state -eq 'started' -and $st0.file) {
+        $gesperrt = $false
+        try { $fs = [IO.File]::Open([string]$st0.file, 'Open', 'ReadWrite', 'ReadWrite'); $fs.Close() } catch { $gesperrt = $true }
+        if ($gesperrt) { Write-Host 'OK: Setup-Datei gesperrt, solange das Setup läuft' }
+        else { Write-Host '::warning::Setup-Datei war schon frei (Setup bereits fertig?) – Sperre nicht geprüft' }
+      }
+    }
     $re = Wait-Relaunch $exePath { -not (Test-Path -LiteralPath $marker) }
     Show-Result $r
     if (Test-Path -LiteralPath $marker) { Fail 'Setup hat nicht neu installiert (Markierung im Programmordner ist noch da)' }

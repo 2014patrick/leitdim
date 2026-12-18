@@ -46,6 +46,7 @@
       du: { methode: 'nin', limit: projectDuDefault(), vor: 0 },
       ik: { modus: 'keine', ik1: '', zs: '', ikEnde: '', ikMax_kA: '' },
       tKennlinie: '', upstream: '',
+      fe: { aktiv: false, laenge: '', duMax: LD.FE_DU_DEFAULT, klasse: '', faktoren: 'worst' },
     };
   }
   function projectDuDefault() { try { return (project && project.settings && project.settings.duLimit) || LD.SETTINGS_DEFAULT.duLimit; } catch (e) { return 4; } }
@@ -293,6 +294,7 @@
     ikZs: (c) => c.ik.modus === 'zs',
     ikEnde: (c) => c.ik.modus === 'ende',
     ikAny: (c) => c.ik.modus !== 'keine',
+    feOn: (c) => !!(c.fe && c.fe.aktiv),
   };
 
   function renderForm() {
@@ -395,6 +397,8 @@
   }
   const A = (v, d = 1) => `${fmt(v, d)} A`;
 
+  const FE_QUELLE = 'Dätwyler QB-Tool 2024';
+  const feStd = (x) => (x.Sstd ? fmtS(x.Sstd) + ' mm²' : Number.isFinite(x.Smin) ? '> 630 mm²' : 'nicht möglich');
   function checksFor(res) {
     const r = res.sel;
     const out = [];
@@ -438,6 +442,12 @@
     out.push({ key: 'rcd', ok: z.req ? !!z.ok : true, title: 'Zusatzschutz RCD', sub: 'NIN 4.1.1.3.3', d: esc(z.txt), badge: z.req ? (z.ok ? 'i.O.' : 'fehlt') : 'nicht erforderlich' });
     if (r.okIcn !== null) out.push({ key: 'icn', ok: r.okIcn, title: 'Schaltvermögen', sub: '', d: `I<sub>k</sub> max ${fmt(res.ikMax / 1000, 1)} kA ${r.okIcn ? '≤' : '>'} ${fmt(res.d.icn / 1000, 1)} kA` });
     out.push({ key: 'min', ok: r.okMin, title: 'Mindestquerschnitt', sub: 'NIN 5.2.4', d: `${fmtS(r.S)} mm² ≥ ${fmtS(res.settings.minSection[res.mat])} mm² ${res.mat === 'cu' ? 'Cu' : 'Al'}` });
+    const fe = res.fe;
+    if (fe && fe.aktiv) {
+      if (!fe.cu) out.push({ key: 'fe', ok: null, title: 'Funktionserhalt im Brandfall', sub: FE_QUELLE, d: 'Die Faktoren gelten für Kupferkabel – für Aluminium nicht berechnet.', badge: 'nicht berechnet' });
+      else out.push({ key: 'fe', ok: fe.klasse ? r.okFire : null, title: `Funktionserhalt ${fe.klasse || 'E30 / E60 / E90'}`, sub: FE_QUELLE, badge: fe.klasse ? undefined : 'Anzeige',
+        d: `Heisse Zone ${fmt(fe.Lhot, 0)} von ${fmt(res.L, 0)} m (${fmt(fe.p * 100, 0)} %) · ΔU zulässig ${fmt(fe.duMax, 1)} %${fe.duVor ? ` inkl. Vorbelastung ${fmt(fe.duVor, 2)} %` : ''} · Faktoren ${fe.faktoren === 'praxis' ? 'praxisnah' : 'Worst Case'}<br>${fe.classes.map((x) => `<span${x.k === fe.klasse ? ' style="font-weight:600"' : ''}>${x.k}: F ${fmt(x.F, 2)} → min. ${fmt(x.Smin, 1)} mm² → <b>${feStd(x)}</b>${res.npar > 1 ? ' pro Leiter' : ''} · Δu bei ${fmtS(r.S)} mm²: ${fmt(r.feDu[x.k], 2)} %</span>`).join('<br>')}` });
+    }
     return out;
   }
 
@@ -502,21 +512,24 @@
     const el = $('#pane-compare');
     if (!res.ok) { el.innerHTML = `<div class="empty">${esc(res.error)}</div>`; return; }
     const ikA = res.ikAvailable;
+    const feA = res.fe && res.fe.aktiv && res.fe.cu;
     el.innerHTML = `<div class="pane-intro"><div><h2>Querschnittsvergleich</h2><p>${esc(c.name)} · ${esc(LD.METHOD_LABEL[res.method])} · ${res.n} belastete Leiter · I<sub>korr</sub> = ${A(res.Ikorr)} — Zeile anklicken, um den Querschnitt festzulegen.</p></div>
       <button class="btn" data-cmd="autoS">Automatisch wählen</button></div>
       <div style="overflow-x:auto"><table class="grid compact"><thead><tr>
       <th class="n">S [mm²]</th><th class="n">PE</th><th class="n">I<sub>tab</sub> [A]</th><th class="n">I<sub>Z</sub> [A]</th><th>Last</th><th>Üb.</th>
       <th class="n">Δu [%]</th><th class="n">L<sub>max</sub> Δu [m]</th>
+      ${feA ? res.fe.classes.map((x) => `<th class="n">Δu ${x.k} [%]</th>`).join('') : ''}
       ${ikA ? '<th class="n">I<sub>k</sub> Ende [A]</th><th class="n">I<sub>k</sub> korr [A]</th><th class="n">t<sub>Üu</sub></th><th class="n">t<sub>Leiter</sub></th><th>KS</th><th>FS</th><th class="n">L<sub>max</sub> FS [m]</th>' : ''}
       <th>Gesamt</th></tr></thead><tbody>
       ${res.rows.map((r) => `<tr data-s="${r.S}" class="${res.rec && r.S === res.rec.S ? 'rec' : ''} ${res.sel && r.S === res.sel.S ? 'sel' : ''}">
         <td class="n"><b>${fmtS(r.S)}</b>${res.rec && r.S === res.rec.S ? '<span class="tag g">empfohlen</span>' : ''}</td><td class="n">${fmtS(r.Spe)}</td>
         <td class="n">${fmt(r.Itab, r.Itab % 1 ? 1 : 0)}</td><td class="n">${fmt(r.IzEff, 1)}</td><td>${yn(r.okLoad)}</td><td>${yn(r.okOverload)}</td>
         <td class="n ${r.okDu ? '' : 'x'}">${fmt(r.duTot, 2)}</td><td class="n">${fmt(r.Lmax, 0)}</td>
+        ${feA ? res.fe.classes.map((x) => `<td class="n ${r.feDu[x.k] > res.fe.duMax + 1e-9 ? 'x' : ''}">${fmt(r.feDu[x.k], 2)}</td>`).join('') : ''}
         ${ikA ? `<td class="n">${fmt(r.IkEnd, 0)}</td><td class="n">${fmt(r.IkK, 0)}</td><td class="n">${fmtT(r.tTrip)}</td><td class="n">${fmtT(r.tCond)}</td><td>${yn(r.okShort)}</td><td>${yn(r.okFault)}</td><td class="n">${r.LmaxFault !== undefined ? fmt(r.LmaxFault, 0) : '–'}</td>` : ''}
         <td>${yn(r.okAll)}</td></tr>`).join('')}
       </tbody></table></div>
-      <div class="legend">Last = Strombelastbarkeit · Üb. = Überlastschutz · KS = Kurzschlussschutz (Leiter) · FS = Fehlerschutz · I<sub>k</sub> korr = I<sub>k</sub> × ${fmt(res.settings.ikFactor, 2)} · t<sub>Leiter</sub> = (k·S/I<sub>k korr</sub>)²</div>`;
+      <div class="legend">Last = Strombelastbarkeit · Üb. = Überlastschutz · KS = Kurzschlussschutz (Leiter) · FS = Fehlerschutz · I<sub>k</sub> korr = I<sub>k</sub> × ${fmt(res.settings.ikFactor, 2)} · t<sub>Leiter</sub> = (k·S/I<sub>k korr</sub>)²${feA ? ` · Δu E30/E60/E90 = Spannungsfall im Brandfall (zulässig ${fmt(res.fe.duMax, 1)} %)` : ''}</div>`;
   }
 
   /* ---------- Spannungsfall ---------- */
@@ -639,6 +652,19 @@
     sec('Personenschutz – NIN 4.1');
     row(17, 'Fehlerschutz', res.ikAvailable && r.IkK ? (r.faultBy === 'RCD' ? `durch RCD ${res.idn} mA` : `${esc(res.tMaxTxt)} · t<sub>Üu</sub> = ${fmtT(r.tTrip)}`) : esc(res.tMaxTxt), r.okFault === null ? undefined : r.okFault);
     row(18, 'Zusatzschutz RCD 30 mA', res.zusatz.req ? (res.zusatz.ok ? 'benötigt – vorhanden' : 'benötigt – fehlt') : 'nicht benötigt', res.zusatz.req ? !!res.zusatz.ok : undefined);
+    const fe = res.fe;
+    if (fe && fe.aktiv) {
+      sec(`Funktionserhalt im Brandfall – ${FE_QUELLE}`);
+      if (!fe.cu) row(19, 'Funktionserhalt', 'nur für Kupferkabel berechnet', undefined);
+      else {
+        const b = res.threePh ? '√3' : '2';
+        row(19, 'Anteil heisse Zone (grösster Brandabschnitt)', `${fmt(fe.Lhot, 0)} m von ${fmt(res.L, 0)} m = <b>${fmt(fe.p * 100, 1)} %</b>`, undefined, fe.ganz ? 'keine Angabe – ganze Leitung im Brand angenommen' : '');
+        row(20, `Faktor F (${fe.faktoren === 'praxis' ? 'praxisnah' : 'Worst Case'})`, fe.classes.map((x) => `${x.k}: <b>${fmt(x.F, 3)}</b>`).join(' · '), undefined, `F = 1 + Anteil × (F<sub>100 %</sub> − 1), F<sub>100 %</sub>: ${fe.classes.map((x) => `${x.k} ${fmt(x.F100, 2)}`).join(' / ')}`);
+        row(21, `Spannungsfall bei 20 °C (${fmtS(r.S)} mm²)`, `Δu<sub>20</sub> = <b>${fmt(r.du20, 2)} %</b>`, undefined, `ΔU = ${b} · I · L · cos φ / (χ · S) = ${b} · ${fmt(fe.I, 1)} · ${fmt(res.L, 0)} · ${fmt(fe.cosphi, 2)} / (${fmt(fe.chi, 0)} · ${fmtS(r.S * res.npar)})`);
+        row(22, 'Spannungsfall im Brandfall', `${fe.classes.map((x) => `${x.k}: ${fmt(r.feDu[x.k], 2)} %`).join(' · ')} · zulässig ${fmt(fe.duMax, 1)} %`, fe.klasse ? r.okFire : undefined, `Δu<sub>Brand</sub> = ${fe.duVor ? `Vorbelastung ${fmt(fe.duVor, 2)} % + ` : ''}Δu<sub>20</sub> × F${fe.klasse ? ` – Anforderung ${fe.klasse}` : ''}`);
+        row(23, 'Mindestquerschnitt Funktionserhalt', fe.classes.map((x) => `${x.k}: ${fmt(x.Smin, 1)} → <b>${feStd(x)}</b>`).join(' · ') + (res.npar > 1 ? ' pro Leiter' : ''), undefined, `S = ${b} · I · L · cos φ · F / (χ · ΔU<sub>zul</sub>)`);
+      }
+    }
     return rows.join('');
   }
   function renderCalc(res, c) {
@@ -664,13 +690,19 @@
       ${rows.map(({ c, r, s, st }) => `<tr data-id="${c.id}"><td><b>${esc(c.name)}</b></td><td>${esc(c.desc)}</td><td>${c.netz === '1' ? '1 × 230 V' : '3 × 400 V'}</td><td>${r.ok ? esc(r.d.label) : '–'}</td><td class="n">${r.ok && r.Ib ? fmt(r.Ib, 1) : '–'}</td><td class="n">${fmt(+c.laenge, 0)}</td><td>${esc(c.verlegeart)}</td><td>${s ? esc(LD.cableDesignation(r, s)) : '<span class="x">–</span>'}</td><td class="n">${s ? fmt(s.duTot, 2) : '–'}</td><td class="n">${s && s.IkEnd ? fmt(s.IkEnd, 0) : '–'}</td><td><span class="dot ${st}" style="display:inline-block;margin:0 6px 0 0;vertical-align:-1px"></span>${st === 'ok' ? 'i.O.' : st === 'part' ? 'teilw. geprüft' : 'nicht i.O.'}</td></tr>`).join('')}
       </tbody></table>`;
   }
+  function feCsv(r) {
+    const fe = r && r.ok && r.fe;
+    if (!fe || !fe.aktiv) return '';
+    if (!fe.cu) return 'nur Cu';
+    return fe.classes.map((x) => `${x.k} ${x.Sstd ? String(x.Sstd).replace('.', ',') : '–'}`).join(' / ') + (fe.klasse ? ` (Anforderung ${fe.klasse}${r.sel ? (r.sel.okFire ? ' i.O.' : ' nicht i.O.') : ''})` : '');
+  }
   function csvExport() {
     const q = (s) => `"${String(s ?? '').replace(/"/g, '""')}"`;
-    const head = ['Bezeichnung', 'Beschreibung', 'Art', 'Netz', 'Schutzorgan', 'I_B [A]', 'I_N [A]', 'Länge [m]', 'Verlegeart', 'Material', 'Isolation', 'Querschnitt [mm2]', 'PE [mm2]', 'Kabel', 'I_korr [A]', 'I_Z [A]', 'Δu [%]', 'Ik Ende [A]', 'Status'];
+    const head = ['Bezeichnung', 'Beschreibung', 'Art', 'Netz', 'Schutzorgan', 'I_B [A]', 'I_N [A]', 'Länge [m]', 'Verlegeart', 'Material', 'Isolation', 'Querschnitt [mm2]', 'PE [mm2]', 'Kabel', 'I_korr [A]', 'I_Z [A]', 'Δu [%]', 'Ik Ende [A]', 'Funktionserhalt min. [mm2]', 'Status'];
     const lines = [head.map(q).join(';')];
     listRows().forEach(({ c, r, s, st }) => {
       const n = (v, d) => (v === null || v === undefined || !Number.isFinite(v) ? '' : v.toFixed(d).replace('.', ','));
-      lines.push([c.name, c.desc, { end: 'Endstromkreis', sd: 'Steckdosen', vert: 'Verteilstromkreis' }[c.kreisTyp], c.netz === '1' ? '1x230V' : '3x400V', r.ok ? r.d.label : '', r.ok ? n(r.Ib, 1) : '', r.ok ? n(r.In, 0) : '', n(+c.laenge, 0), c.verlegeart, c.material === 'cu' ? 'Cu' : 'Al', c.isolation === 'pvc' ? 'PVC' : 'VPE', s ? String(s.S).replace('.', ',') : '', s ? String(s.Spe).replace('.', ',') : '', s ? LD.cableDesignation(r, s) : '', r.ok ? n(r.Ikorr, 1) : '', s ? n(s.IzEff, 1) : '', s ? n(s.duTot, 2) : '', s && s.IkEnd ? n(s.IkEnd, 0) : '', st === 'ok' ? 'i.O.' : st === 'part' ? 'teilweise geprüft' : 'nicht i.O.'].map(q).join(';'));
+      lines.push([c.name, c.desc, { end: 'Endstromkreis', sd: 'Steckdosen', vert: 'Verteilstromkreis' }[c.kreisTyp], c.netz === '1' ? '1x230V' : '3x400V', r.ok ? r.d.label : '', r.ok ? n(r.Ib, 1) : '', r.ok ? n(r.In, 0) : '', n(+c.laenge, 0), c.verlegeart, c.material === 'cu' ? 'Cu' : 'Al', c.isolation === 'pvc' ? 'PVC' : 'VPE', s ? String(s.S).replace('.', ',') : '', s ? String(s.Spe).replace('.', ',') : '', s ? LD.cableDesignation(r, s) : '', r.ok ? n(r.Ikorr, 1) : '', s ? n(s.IzEff, 1) : '', s ? n(s.duTot, 2) : '', s && s.IkEnd ? n(s.IkEnd, 0) : '', feCsv(r), st === 'ok' ? 'i.O.' : st === 'part' ? 'teilweise geprüft' : 'nicht i.O.'].map(q).join(';'));
     });
     const content = '﻿' + lines.join('\r\n');
     const name = suggestedName('csv').replace('.csv', ' - Kabelliste.csv');
@@ -707,6 +739,7 @@
         ['Kurzschluss', { keine: 'keine Angaben', anfang: `I<sub>k</sub> min Anfang ${fmt(+c.ik.ik1, 0)} A`, zs: `Z<sub>s</sub> Anfang ${fmt(+c.ik.zs, 3)} Ω`, ende: `I<sub>k</sub> Ende ${fmt(+c.ik.ikEnde, 0)} A`, upstream: `aus ${esc(r.up ? r.up.name : '–')}: I<sub>k</sub> Anfang ${r.up && r.up.ik ? fmt(r.up.ik, 0) + ' A' : '–'}` }[c.ik.modus] + (c.ik.ikMax_kA ? ` · I<sub>k</sub> max ${fmt(+c.ik.ikMax_kA, 1)} kA` : '')],
         ['Spannungsfall', `zulässig ${fmt(r.duLimit, 1)} %${r.duVor ? `, Vorbelastung ${fmt(r.duVor, 2)} %` : ''}${r.up ? ` (aus ${esc(r.up.name)})` : ''}`],
       ];
+      if (r.fe && r.fe.aktiv) inputs.push(['Funktionserhalt', `${r.fe.klasse ? 'Anforderung ' + r.fe.klasse : 'E30 / E60 / E90 (Anzeige)'} · heisse Zone ${fmt(r.fe.Lhot, 0)} m · ΔU Brandfall ${fmt(r.fe.duMax, 1)} % · ${r.fe.faktoren === 'praxis' ? 'praxisnah' : 'Worst Case'} (${FE_QUELLE})`]);
       h += `<div class="two"><div><h3>Eingaben</h3><table><tbody>${inputs.map(([k, v]) => `<tr><td style="width:34mm;color:#555">${k}</td><td>${v}</td></tr>`).join('')}</tbody></table></div>
         <div><h3>Ergebnis</h3><div class="box">${s ? `<b>${esc(LD.cableDesignation(r, s))}</b><br>${c.querschnitt !== 'auto' ? 'manuell gewählt' : 'massgebend: ' + esc(r.governing.join(', '))}` : '<b class="bad">kein gültiger Querschnitt</b>'}<br>Gesamtbewertung: ${stt(st)}</div>
         ${s ? `<table><tbody>${checksFor(r).map((x) => `<tr><td style="width:34mm">${x.title}</td><td>${x.ok === true ? '<span class="ok">i.O.</span>' : x.ok === false ? '<span class="bad">nicht i.O.</span>' : '–'}</td></tr>`).join('')}</tbody></table>` : ''}</div></div>`;
@@ -782,6 +815,7 @@
         <li>Kurzschluss: <code>Ik = U0 / (Zv + ρ·L·(1/S + 1/S_PE))</code> mit ρ<sub>20</sub>; korrigiert × 0,66. Leiter: <code>t = (k · S / Ik)²</code> (k = 115 Cu/PVC, 143 Cu/VPE, 76 Al/PVC, 94 Al/VPE). Schmelzsicherung: Schmelzzeit aus mittlerer Kennlinie gG ≤ t Leiter. LS: magnetische Auslösung (B 5, C 10, D 20 × I<sub>N</sub>) und <code>I²t ≤ k²S²</code> bei I<sub>k</sub> max.</li>
         <li>Fehlerschutz NIN 4.1: Endstromkreise ≤ 32 A und Steckdosen ≤ 63 A max. 0,4 s, sonst bzw. Verteilstromkreise max. 5 s.</li>
         <li>Zusatzschutz: RCD ≤ 30 mA für Steckdosen bis 32 A.</li>
+        <li>Funktionserhalt im Brandfall (optional, Block 8) nach dem Dätwyler QB-Tool 2024: <code>S = √3 · I · L · cos φ · F / (χ · ΔU)</code> mit χ = 58 (Cu, 20 °C) und <code>F = 1 + Anteil heisse Zone × (F100 − 1)</code>; F100 Worst Case E30 4,71 / E60 5,22 / E90 5,53, praxisnah 2,57 / 3,53 / 4,34. Nur Spannungsfall – Strombelastbarkeit und Herstellerangaben (Verlegesystem, Prüfnorm DIN 4102-12) gelten zusätzlich.</li>
       </ol>
       <p><b>Tabellenwerte:</b> Strombelastbarkeiten und Umrechnungsfaktoren nach NIN 2025 Kap. 5.2.3 (entsprechen IEC 60364-5-52 Anhang B). gG-Kennlinien: mittlere Zeit-/Strom-Kennlinien NH-Sicherungen gG (6–630 A); 2, 4 und 13 A abgeleitet. LS-I²t: Grenzwerte EN 60898-1 Energiebegrenzungsklasse 3.</p>
       <p><b>Hinweis:</b> LeitDim ist ein Hilfsmittel. Massgebend sind die NIN, die Werkvorschriften und die Herstellerangaben. Ergebnisse vor der Ausführung fachlich prüfen.</p>
@@ -909,6 +943,8 @@
       $('#factorHint').innerHTML = `k<sub>ϑ</sub> = <b>${fmt(res.kT, 2)}</b> · ${res.kHlabel === 'kGH' ? 'k<sub>GH</sub>' : 'k<sub>H</sub>'} = <b>${fmt(res.kH, 2)}</b>${res.kSoil !== 1 ? ` · k<sub>Boden</sub> = <b>${fmt(res.kSoil, 2)}</b>` : ''} · k<sub>G</sub> = <b>${fmt(res.kG, 2)}</b> → I<sub>korr</sub> = <b>${A(res.Ikorr)}</b>`;
       const s = res.sel;
       $('#duHint').innerHTML = res.sel ? `Δu ${fmtS(res.sel.S)} mm²: <b>${fmt(res.sel.du, 2)} %</b>${res.duVor ? ` + Vorbelastung ${fmt(res.duVor, 2)} %` : ''} = <b>${fmt(res.sel.duTot, 2)} %</b> · max. Länge <b>${fmt(res.sel.Lmax, 0)} m</b>` : '–';
+      const fe = res.fe;
+      $('#feHint').innerHTML = fe && fe.aktiv ? (fe.cu ? fe.classes.map((x) => `${x.k} ≥ ${fmt(x.Smin, 1)} → <b>${feStd(x)}</b>`).join(' · ') + ` <span style="color:var(--muted)">(${fmt(fe.p * 100, 0)} % heisse Zone, ${fe.faktoren === 'praxis' ? 'praxisnah' : 'Worst Case'})</span>` : 'Nur für Kupferkabel berechnet.') : '–';
       $('#ikHint').innerHTML = res.ikAvailable && s ? `I<sub>k</sub> Ende ${A(s.IkEnd, 0)} × ${fmt(res.settings.ikFactor, 2)} = <b>${A(s.IkK, 0)}</b> · ${esc(res.tMaxTxt)}` : `Korrekturfaktor I<sub>k</sub> × ${fmt(res.settings.ikFactor, 2)} (Einstellungen) · ${esc(res.tMaxTxt || '')}`;
     } else {
       $('#factorHint').textContent = res.error;

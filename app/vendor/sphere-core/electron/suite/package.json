@@ -1,6 +1,6 @@
 {
   "name": "sphere-core-verbund",
-  "version": "1.4.0",
+  "version": "1.5.1",
   "private": true,
   "description": "Verbund der Sphere-Apps: Anmeldung, Erkennen, sicheres Starten, App-Leiste, Querverbindungen (Links, mailto, sphere-link)",
   "type": "commonjs",

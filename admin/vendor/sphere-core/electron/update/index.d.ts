@@ -8,6 +8,8 @@ export type UpdateModeLabel = UpdateMode | 'installed';
 export declare const CORE_VERSION: string;
 /** Name der Status-Datei im Datenordner: 'update-status.json'. */
 export declare const STATUS_FILE: string;
+/** So lange nach dem Start des Setups gilt es als möglicherweise noch laufend (15 Minuten, ab Update 1.2.0). */
+export declare const INSTALL_WINDOW_MS: number;
 /** Einheitlicher Test-Schalter: '--sphere-update-test='. */
 export declare const TEST_FLAG: string;
 /** Umgebungsvariable, ohne die der Test-Schalter nichts tut: 'SPHERE_UPDATE_TEST_OUT'. */
@@ -25,6 +27,8 @@ export interface UpdateStatus {
   cleanupDir?: string | null;
   stagingDir?: string | null;
   relaunchArgs?: string[];
+  /** Pfad des gestarteten Setups (nur Installer-Art, ab Update 1.2.0). */
+  file?: string;
 }
 
 /** Ergebnis des letzten Updates beim nächsten Start (die Texte macht die App). */
@@ -112,6 +116,8 @@ export interface UpdateCoreConfig {
   pid?: number;
   ppid?: number;
   platform?: string;
+  /** Ist die Setup-Datei noch gesperrt (läuft)? Standard: Windows, Datei nicht zum Schreiben zu öffnen (EBUSY). */
+  isLocked?: (file: string) => boolean;
   launch?: LaunchFn;
   log?: LoggerLike;
   now?: () => number;
@@ -137,8 +143,16 @@ export interface UpdateCore {
   clearPending(): Promise<void>;
   /** Beim Beenden aufrufen (nach dem Speichern, nie beim Herunterfahren). */
   startInstall(options?: StartInstallOptions): Promise<StartInstallResult>;
-  /** Beim Start: Ergebnis des letzten Updates (einmal), sonst null. */
+  /**
+   * Beim Start: Ergebnis des letzten Updates (einmal), sonst null. Läuft das Setup noch (siehe installInProgress),
+   * ebenfalls null – die Status-Datei bleibt dann für die neue Version (ab Update 1.2.0).
+   */
   evaluateLastUpdate(): UpdateResult | null;
+  /**
+   * Beim Start, vor dem ersten Fenster (ab Update 1.2.0): Installiert das beim letzten Beenden gestartete Setup noch?
+   * Dann { version, from } – kurz «wird gerade aktualisiert» zeigen und die App beenden. Sonst null.
+   */
+  installInProgress(): { version: string; from: string | null } | null;
   /** Beim Start: alte und halbe Downloads, Auftragsreste, alte Skripte wegräumen. Gibt gelöschte Pfade zurück. */
   cleanupDownloads(rules?: CleanupRule[]): Promise<string[]>;
   paths(): { statusFile: string | null; logFile: string; tempDir: string; stagingRoot: string; helperFlag: string };
@@ -250,6 +264,10 @@ export declare function validateRelaunchArgs(args: unknown): string[];
 export declare function readStatus(file: string): UpdateStatus | null;
 export declare function writeStatus(file: string | null | undefined, status: Partial<UpdateStatus> & Record<string, unknown>): boolean;
 export declare function evaluateStatus(status: Partial<UpdateStatus> | null, currentVersion: string, now?: number, compare?: (a: string, b: string) => number): UpdateResult | null;
+/** Läuft das beim Beenden gestartete Setup noch? (Zustand started, Installer-Art, Ziel nicht erreicht, ≤ 15 min, Setup gesperrt) */
+export declare function installRunning(status: Partial<UpdateStatus> | null, currentVersion: string, now?: number, isLocked?: (file: string) => boolean, compare?: (a: string, b: string) => number): boolean;
+/** Windows: true, wenn sich die EXE nicht zum Schreiben öffnen lässt (EBUSY, läuft); sonst false. */
+export declare function exeLocked(file: string): boolean;
 
 export declare function isNsisLaunchDir(dir: string): boolean;
 export declare function isSafeCleanupDir(dir: string, tmpRoot?: string): boolean;
